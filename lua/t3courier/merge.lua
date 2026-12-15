@@ -189,6 +189,7 @@ function M.start()
           end
         end
         current.reconciling = true
+        current.notified = nil
         State.set_thread(current.id, current, root)
         Threads.send(current.id,
           'Your work was committed in the worktree. The user has since changed some of the same files; those current versions are now in your worktree. Please reapply your changes on top of them and resolve any overlap. Do not revert the user\'s changes.',
