@@ -4,7 +4,7 @@
 
 Send code selections and comments from Neovim to [T3 Code](https://t3.codes/) threads, then review and merge the agent's work without leaving your editor.
 
-> Work in progress — the interface below describes the intended design.
+> Implemented and in active use; the keymaps and on-disk state format may still change.
 
 Write tasks run in a T3 Code worktree, so you can keep editing and saving in your main checkout while the agent works. Readonly tasks run in the current checkout. Prompts contain only file paths (`path:Lx-Ly`), never copies of the code — the agent reads the files itself and uses your comment to decide what matters.
 
@@ -18,9 +18,31 @@ Write tasks run in a T3 Code worktree, so you can keep editing and saving in you
 
 ## Setup
 
+The plugin never configures itself — your Neovim config decides whether to load it. Call `setup()` once:
+
 ```lua
+-- vim.pack
 vim.pack.add { 'https://github.com/LoneWolfHT/t3courier.nvim' }
 require('t3courier').setup()
+```
+
+```lua
+-- lazy.nvim
+{
+  'LoneWolfHT/t3courier.nvim',
+  dependencies = { 'nvim-telescope/telescope.nvim', 'saghen/blink.cmp' },
+  config = function() require('t3courier').setup() end,
+}
+```
+
+To disable the plugin, simply don't call `setup()`. You can pass credentials explicitly instead of using `.env`:
+
+```lua
+require('t3courier').setup {
+  url = 'https://<environment-address>/mcp',
+  token = '<pairing token>',
+  project_id = '<optional project id>',
+}
 ```
 
 ### Credentials
