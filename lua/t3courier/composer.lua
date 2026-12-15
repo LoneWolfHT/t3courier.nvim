@@ -1,0 +1,125 @@
+local Util = require('t3courier.util')
+local Context = require('t3courier.context')
+
+local M = {}
+
+local ns = vim.api.nvim_create_namespace('t3courier_refs')
+local state = nil
+local send_handler = nil
+
+function M.set_send_handler(fn) send_handler = fn end
+function M.is_open() return state ~= nil and vim.api.nvim_buf_is_valid(state.bufnr) end
+function M.state() return state end
+
+local function clear_marks()
+  if not state then return end
+  for _, ref in ipairs(state.refs) do
+    if ref.mark and vim.api.nvim_buf_is_valid(ref.bufnr) then
+      vim.api.nvim_buf_del_extmark(ref.bufnr, ns, ref.mark)
+    end
+  end
+end
+
+local function mark(ref)
+  if not vim.api.nvim_buf_is_valid(ref.bufnr) or not ref.s then return nil end
+  local label = Context.render(ref)
+  local ok, id = pcall(vim.api.nvim_buf_set_extmark, ref.bufnr, ns, ref.s - 1, 0, {
+    hl_group = 'T3Reference',
+    hl_eol = true,
+    end_row = (ref.e or ref.s) - 1,
+    virt_lines = { { { ' T3 draft · ' .. label, 'T3Reference' } } },
+  })
+  return ok and id or nil
+end
+
+function M.open(source_buf)
+  if M.is_open() then
+    vim.api.nvim_set_current_win(state.win)
+    return state
+  end
+  source_buf = source_buf and vim.api.nvim_buf_is_valid(source_buf) and source_buf or vim.api.nvim_get_current_buf()
+  local root = Util.root(source_buf) or vim.fn.getcwd()
+
+  vim.cmd 'tabnew'
+  local tab = vim.api.nvim_get_current_tabpage()
+  local left = vim.api.nvim_get_current_win()
+  if vim.api.nvim_buf_is_valid(source_buf) then vim.api.nvim_win_set_buf(left, source_buf) end
+
+  vim.cmd 'botright vsplit'
+  local right = vim.api.nvim_get_current_win()
+  local bufnr = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_win_set_buf(right, bufnr)
+  vim.api.nvim_win_set_width(right, math.max(48, math.floor(vim.o.columns * 0.4)))
+
+  vim.bo[bufnr].buftype = 'nofile'
+  vim.bo[bufnr].bufhidden = 'hide'
+  vim.bo[bufnr].swapfile = false
+  vim.bo[bufnr].filetype = 'markdown'
+  vim.wo[right].winbar = ' [T3] cw write · cr readonly · cc discard '
+  vim.wo[right].spell = false
+
+  state = { bufnr = bufnr, win = right, tab = tab, source_buf = source_buf, root = root, refs = {} }
+  vim.api.nvim_create_autocmd('BufWipeout', {
+    buffer = bufnr,
+    once = true,
+    callback = function()
+      if state and state.bufnr == bufnr then clear_marks() state = nil end
+    end,
+  })
+  return state
+end
+
+function M.focus()
+  if M.is_open() then vim.api.nvim_set_current_win(state.win) end
+end
+
+function M.append(ref, opts)
+  opts = opts or {}
+  if not M.is_open() then M.open(ref and ref.bufnr) end
+  local lines = vim.api.nvim_buf_get_lines(state.bufnr, 0, -1, false)
+  local token = Context.token(ref)
+  if #lines == 1 and lines[1] == '' then
+    vim.api.nvim_buf_set_lines(state.bufnr, 0, 1, false, { token })
+  else
+    vim.api.nvim_buf_set_lines(state.bufnr, -1, -1, false, { token })
+  end
+  ref.mark = mark(ref)
+  state.refs[#state.refs + 1] = ref
+  if opts.focus ~= false then M.focus() end
+end
+
+function M.append_text(text)
+  if not M.is_open() then M.open() end
+  local lines = vim.api.nvim_buf_get_lines(state.bufnr, 0, -1, false)
+  if #lines == 1 and lines[1] == '' then
+    vim.api.nvim_buf_set_lines(state.bufnr, 0, 1, false, { text })
+  else
+    vim.api.nvim_buf_set_lines(state.bufnr, -1, -1, false, { text })
+  end
+  M.focus()
+end
+
+function M.prompt()
+  if not M.is_open() then return '' end
+  return Context.build_prompt(vim.api.nvim_buf_get_lines(state.bufnr, 0, -1, false), state.source_buf, state.root)
+end
+
+function M.close()
+  if not state then return end
+  clear_marks()
+  local tab = state.tab
+  state = nil
+  if vim.api.nvim_tabpage_is_valid(tab) then pcall(vim.api.nvim_tabpage_close, tab) end
+end
+
+function M.send(mode)
+  if not M.is_open() then M.open() end
+  if not send_handler then return end
+  local prompt = M.prompt()
+  if vim.trim(prompt) == '' then return end
+  local refs = state and vim.deepcopy(state.refs) or {}
+  local root = state and state.root or Util.root()
+  send_handler(mode, prompt, refs, root)
+end
+
+return M
