@@ -18,7 +18,8 @@ end
 
 local function snapshot(cwd, files, cb)
   run({ 'git', 'rev-parse', 'HEAD' }, cwd, function(head)
-    local index_path = vim.fs.joinpath(cwd, '.git', 'index')
+    run({ 'git', 'rev-parse', '--git-dir' }, cwd, function(gitdir)
+    local index_path = vim.fs.joinpath(gitdir and gitdir:sub(1, 1) == '/' and gitdir or vim.fs.joinpath(cwd, gitdir or '.git'), 'index')
     local result = {
       head = head,
       index = hash_file(index_path),
@@ -35,6 +36,7 @@ local function snapshot(cwd, files, cb)
         if pending == 0 then cb(result) end
       end)
     end
+    end)
   end)
 end
 
