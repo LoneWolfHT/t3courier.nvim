@@ -13,7 +13,7 @@ local EVENT_META = {
   ['io.modelcontextprotocol/clientInfo'] = { name = 't3courier.nvim', version = '0.1.0' },
 }
 
-local function load_env_file()
+function M.load_env()
   local path = vim.fs.joinpath(vim.fn.stdpath 'config', '.env')
   local file = io.open(path, 'r')
   if not file then return end
@@ -29,14 +29,16 @@ end
 
 function M.setup(opts)
   opts = opts or {}
-  load_env_file()
+  M.load_env()
   config.url = opts.url or vim.env.T3_MCP_URL
   config.token = opts.token or vim.env.T3_MCP_TOKEN
   config.project_id = opts.project_id or vim.env.T3_PROJECT_ID
 end
 
 function M.configured()
-  return config.url ~= nil and config.url ~= '' and config.token ~= nil and config.token ~= ''
+  local url = config.url or vim.env.T3_MCP_URL
+  local token = config.token or vim.env.T3_MCP_TOKEN
+  return url ~= nil and url ~= '' and token ~= nil and token ~= ''
 end
 
 function M.project_id()

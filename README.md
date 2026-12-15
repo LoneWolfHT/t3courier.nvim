@@ -35,7 +35,7 @@ T3_MCP_TOKEN=<pairing token>
 
 Copy the MCP URL from **Settings → Sharing & access → MCP URL** in T3 Code, and create a pairing token there (or with `t3 auth pairing create`). Keep the `.env` file out of version control — this config's `.gitignore` already ignores it.
 
-You can also export the variables in your shell before starting Neovim, or set `vim.env.T3_MCP_URL` and `vim.env.T3_MCP_TOKEN` in `init.lua`. If no credentials are found, `setup()` shows an error notification and installs no keymaps — enable/disable is controlled by the config that calls `setup()`.
+You can also export the variables in your shell before starting Neovim, or set `vim.env.T3_MCP_URL` and `vim.env.T3_MCP_TOKEN` in `init.lua`. The config in this repo calls `setup()` only when both variables are present; if `setup()` is called without them, it shows an error notification and installs no keymaps.
 
 State — thread registry, worktree baselines, the MCP event cursor, and anomaly cases — lives in `~/.local/state/nvim/t3courier.json`.
 
