@@ -105,6 +105,8 @@ end
 
 local function finish_merge(root, files)
   if not session then return end
+  unlock()
+  vim.cmd 'silent! checktime'
   local conflicts = parse_conflicts(root, files)
   if #conflicts > 0 then
     if pcall(require, 't3courier.review') then
@@ -114,7 +116,6 @@ local function finish_merge(root, files)
     end
     Notify.overlap(('%d conflicts to resolve · ]c'):format(#conflicts))
   end
-  unlock()
 end
 
 function M.on_settled(thread)
