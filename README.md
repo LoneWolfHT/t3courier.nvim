@@ -4,7 +4,7 @@
 
 Send code selections and comments from Neovim to [T3 Code](https://t3.codes/) threads, then review and merge the agent's work without leaving your editor.
 
-> Implemented and in active use; the keymaps and on-disk state format may still change.
+> Pending testing — implemented, but not yet exercised against a real T3 Code server. The keymaps and on-disk state format may still change.
 
 Write tasks run in a T3 Code worktree, so you can keep editing and saving in your main checkout while the agent works. Readonly tasks run in the current checkout. Prompts contain only file paths (`path:Lx-Ly`), never copies of the code — the agent reads the files itself and uses your comment to decide what matters.
 
