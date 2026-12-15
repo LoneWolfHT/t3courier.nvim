@@ -20,11 +20,22 @@ Write tasks run in a T3 Code worktree, so you can keep editing and saving in you
 
 ```lua
 vim.pack.add { 'https://github.com/LoneWolfHT/t3courier.nvim' }
-require('t3courier').setup {
-  mcp_url = vim.env.T3_MCP_URL,
-  token = vim.env.T3_MCP_TOKEN,
-}
+require('t3courier').setup()
 ```
+
+### Credentials
+
+Neovim does not load `.env` files by itself, so the plugin reads one from your Neovim config directory at startup:
+
+```dotenv
+T3_MCP_URL=https://<environment-address>/mcp
+T3_MCP_TOKEN=<pairing token>
+# T3_PROJECT_ID=<optional project id>
+```
+
+Copy the MCP URL from **Settings → Sharing & access → MCP URL** in T3 Code, and create a pairing token there (or with `t3 auth pairing create`). Keep the `.env` file out of version control — this config's `.gitignore` already ignores it.
+
+You can also export the variables in your shell before starting Neovim, or set `vim.env.T3_MCP_URL` and `vim.env.T3_MCP_TOKEN` in `init.lua`. If no credentials are found, `setup()` shows an error notification and installs no keymaps — enable/disable is controlled by the config that calls `setup()`.
 
 State — thread registry, worktree baselines, the MCP event cursor, and anomaly cases — lives in `~/.local/state/nvim/t3courier.json`.
 
