@@ -24,8 +24,10 @@ function M.setup(opts)
     return false
   end
 
-  optional('t3courier.highlights').setup()
-  optional('t3courier.blink').setup()
+  local Highlights = optional('t3courier.highlights')
+  if Highlights then Highlights.setup() end
+  local Blink = optional('t3courier.blink')
+  if Blink then Blink.setup() end
 
   Composer.set_send_handler(function(mode, prompt, refs, root)
     Threads.launch(mode, prompt, refs, root, function(id)
