@@ -2,10 +2,12 @@ local MCP = require('t3courier.mcp')
 local State = require('t3courier.state')
 local Notify = require('t3courier.notify')
 local Util = require('t3courier.util')
+local Patch = require('t3courier.patch')
 
 local M = {}
 
 local handlers = {}
+local settle_seq = 0
 
 local function field(res, key)
   if type(res) ~= 'table' then return nil end
@@ -20,8 +22,8 @@ end
 function M.setup(opts)
   handlers = opts or {}
   if not MCP.configured() then return end
-  MCP.subscribe('thread.run_settled', function(data) M.on_settled(data) end)
-  MCP.subscribe('thread.needs_input', function(data) M.on_input(data) end)
+  MCP.subscribe('thread.run_settled', function(data, params) M.on_settled(data, params) end)
+  MCP.subscribe('thread.needs_input', function(data, params) M.on_input(data, params) end)
 end
 
 function M.title(prompt)
@@ -38,11 +40,14 @@ function M.launch(mode, prompt, refs, root, cb)
     user_files[#user_files + 1] = Util.relpath(path, root)
   end
   local args = { title = M.title(prompt), message = prompt }
-  local project_id = MCP.project_id()
-  if project_id then args.projectId = project_id end
-  if mode == 'write' then args.workspaceStrategy = { type = 'worktree' } end
+  if mode == 'write' then
+    args.workspaceStrategy = { type = 'worktree', baseRef = 'HEAD' }
+  else
+    args.runtimeMode = 'read-only'
+  end
 
-  MCP.tool('t3_thread_launch', args, function(res, err)
+  local function launch(patch)
+    MCP.tool('t3_thread_launch', args, function(res, err)
     if err then Notify.error('Launch failed: ' .. err) if cb then cb(nil) end return end
     local id = field(res, 'threadId') or field(res, 'id')
     if not id then Notify.error('Launch returned no thread id') if cb then cb(nil) end return end
@@ -58,33 +63,83 @@ function M.launch(mode, prompt, refs, root, cb)
       prompt = prompt,
       status = 'running',
       started_at = os.time(),
-      changed = false,
     }
     State.set_thread(id, thread, root)
 
     local Highlights = safe_require('t3courier.highlights')
     if Highlights then pcall(Highlights.attach, id, refs or {}, root) end
-    local Anomaly = safe_require('t3courier.anomaly')
-    local function capture(cwd)
-      if Anomaly then pcall(Anomaly.capture, id, root, cwd) end
+
+    local function ready()
+      if cb then cb(id) end
+    end
+
+    local function after_worktree()
+      local function finish_worktree()
+        local Merge = safe_require('t3courier.merge')
+        if Merge and Merge.capture_base and thread.worktree then
+          pcall(Merge.capture_base, thread, ready)
+        else
+          ready()
+        end
+      end
+      finish_worktree()
     end
 
     if mode == 'write' then
-      MCP.tool('t3_worktree_status', { threadId = id }, function(status)
-        if type(status) == 'table' and status.worktreePath then
-          thread.worktree = status.worktreePath
-          thread.branch = status.branch
-          State.set_thread(id, thread, root)
-          capture(status.worktreePath)
-        else
-          capture(root)
-        end
+      local attempts = 0
+      local function list_worktree()
+        attempts = attempts + 1
+        MCP.tool('t3_worktree_list', { threadId = id }, function(status, status_err)
+          if status_err then Notify.error('Worktree status: ' .. status_err) end
+          if type(status) == 'table' then
+            for _, ref in ipairs(status.refs or {}) do
+              if type(ref) == 'table' and ref.worktreePath and ref.name
+                  and ((ref.current and ref.name:match('^t3/'))
+                    or (attempts >= 12 and ref.current)) then
+                thread.worktree = ref.worktreePath
+                thread.branch = ref.name
+                break
+              end
+            end
+          end
+          if thread.worktree then
+            State.set_thread(id, thread, root)
+            after_worktree()
+          elseif attempts < 12 then
+            vim.defer_fn(list_worktree, 500)
+          else
+            ready()
+          end
+        end)
+      end
+      list_worktree()
+    else
+      ready()
+    end
+    end)
+  end
+
+  local function with_project()
+    if mode == 'write' then
+      Patch.commit(root, function(sha)
+        args.workspaceStrategy.baseRef = sha or 'HEAD'
+        launch(nil)
       end)
     else
-      capture(root)
+      launch(nil)
     end
+  end
 
-    if cb then cb(id) end
+  MCP.ensure_project(root, function(id, err)
+    if id then
+      args.projectId = id
+    elseif err then
+      Notify.error('Project lookup: ' .. err)
+    end
+    MCP.default_model(function(model)
+      if model then args.modelSelection = model end
+      with_project()
+    end)
   end)
 end
 
@@ -133,17 +188,20 @@ end
 function M.reply_text(res)
   if type(res) ~= 'table' then return nil end
   local messages = res.messages or (res.thread and res.thread.messages) or {}
-  for _, message in ipairs(messages) do
+  for i = #messages, 1, -1 do
+    local message = messages[i]
     local role = message.role or (message.author and message.author.role)
     if role == 'assistant' or role == 'agent' then
       local text = message.text or message.content or (message.message and message.message.text)
-      if type(text) == 'string' then return text end
-      if type(text) == 'table' then
+      local parts = {}
+      if type(text) == 'string' then parts = { text }
+      elseif type(text) == 'table' then
         for _, part in ipairs(text) do
-          if type(part) == 'string' then return part end
-          if type(part) == 'table' and part.text then return part.text end
+          if type(part) == 'string' then parts[#parts + 1] = part
+          elseif type(part) == 'table' and part.text then parts[#parts + 1] = part.text end
         end
       end
+      if #parts > 0 then return table.concat(parts, '\n') end
     end
   end
   return nil
@@ -151,64 +209,73 @@ end
 
 function M.on_input(data)
   local id = data.threadId or data.id
-  local thread = State.thread(id)
+  local thread = State.find_thread(id)
   if not thread then return end
+  local root = thread.root
   thread.status = 'input'
-  State.set_thread(id, thread, thread.root)
-  Notify.input(('%s is waiting for your input · <leader>to'):format(thread.title))
+  State.set_thread(id, thread, root)
+  Notify.input(('%s is waiting for your input · <leader>ta'):format(thread.title))
   local Highlights = safe_require('t3courier.highlights')
-  if Highlights then pcall(Highlights.update, id, 'input', thread.root) end
+  if Highlights then pcall(Highlights.update, id, 'input', root) end
 end
 
-function M.on_settled(data)
+function M.on_settled(data, params)
   local id = data.threadId or data.id
-  local thread = State.thread(id)
+  local thread = State.find_thread(id)
   if not thread then return end
-  if thread.notified then return end
+  local root = thread.root
+  settle_seq = settle_seq + 1
+  local marker = (params and (params.eventId or params.cursor))
+    or data.runId or data.eventId or ('t' .. os.time() .. '-' .. settle_seq)
+  if thread.settled_run == marker then return end
 
   M.read(id, function(res, err)
-    if err then return end
-    thread.notified = true
+    if err then
+      -- Do not commit the dedupe marker: a replay from the same cursor must be
+      -- able to retry a transient read failure.
+      if thread.reconciling then
+        local ok, Merge = pcall(require, 't3courier.merge')
+        if ok and Merge.abort then pcall(Merge.abort, thread) end
+      end
+      Notify.error(('Could not read %s: %s'):format(thread.title, err))
+      return
+    end
+    thread.settled_run = marker
     local outcome = data.outcome or 'completed'
     thread.status = outcome == 'completed' and 'done' or 'settled'
     thread.reply = M.reply_text(res)
 
     local function finish(changed)
-      thread.changed = changed
-      State.set_thread(id, thread, thread.root)
+      State.set_thread(id, thread, root)
 
       local Highlights = safe_require('t3courier.highlights')
-      if Highlights then pcall(Highlights.update, id, thread.status, thread.root) end
+      if Highlights then pcall(Highlights.update, id, thread.status, root) end
 
-      local function notify_done()
-        if changed then
-          Notify.changes(('%s finished — files changed · <leader>to'):format(thread.title))
-        else
-          Notify.done(('%s finished'):format(thread.title))
-        end
-        if handlers.on_settled then handlers.on_settled(thread, res) end
+      if changed then
+        Notify.changes(('%s finished — files changed · <leader>ta'):format(thread.title))
+      else
+        Notify.done(('%s finished'):format(thread.title))
       end
+      local overlap = false
+      for _, path in ipairs(thread.agent_files or {}) do
+        if vim.tbl_contains(thread.user_files or {}, path) then overlap = true end
+      end
+      if overlap then Notify.overlap('agent changes overlap your edits · <leader>tr') end
 
-      local Merge = safe_require('t3courier.merge')
-      if not Merge then notify_done() return end
-      pcall(Merge.collect, thread, function(agent_files)
-        thread.agent_files = agent_files
-        State.set_thread(id, thread, thread.root)
-        local overlap = false
-        for _, path in ipairs(agent_files) do
-          if vim.tbl_contains(thread.user_files or {}, path) then overlap = true end
-        end
-        if overlap then
-          Notify.overlap('agent changes overlap your edits · <leader>tr')
-        end
-        notify_done()
-      end)
+      if handlers.on_settled then
+        local ok, handler_err = pcall(handlers.on_settled, thread, res)
+        if not ok then Notify.error('Settle handler failed: ' .. tostring(handler_err)) end
+      end
     end
 
-    local Anomaly = safe_require('t3courier.anomaly')
-    if Anomaly then
-      pcall(Anomaly.check, id, thread.root, finish)
-    else
+    local Merge = safe_require('t3courier.merge')
+    if not Merge then finish(false) return end
+    local ok, collect_err = pcall(Merge.collect, thread, function(files)
+      thread.agent_files = files
+      finish(#files > 0)
+    end)
+    if not ok then
+      Notify.error('Could not collect agent files: ' .. tostring(collect_err))
       finish(false)
     end
   end)
