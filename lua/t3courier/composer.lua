@@ -6,9 +6,14 @@ local M = {}
 local ns = vim.api.nvim_create_namespace('t3courier_refs')
 local state = nil
 local send_handler = nil
+local sending = false
 
 function M.set_send_handler(fn) send_handler = fn end
-function M.is_open() return state ~= nil and vim.api.nvim_buf_is_valid(state.bufnr) end
+function M.is_open()
+  return state ~= nil
+    and vim.api.nvim_buf_is_valid(state.bufnr)
+    and vim.api.nvim_win_is_valid(state.win)
+end
 function M.state() return state end
 
 local function clear_marks()
@@ -37,6 +42,11 @@ function M.open(source_buf)
     vim.api.nvim_set_current_win(state.win)
     return state
   end
+  if state and vim.api.nvim_buf_is_valid(state.bufnr) and not vim.api.nvim_win_is_valid(state.win) then
+    clear_marks()
+    state = nil
+  end
+  if source_buf == 0 then source_buf = vim.api.nvim_get_current_buf() end
   source_buf = source_buf and vim.api.nvim_buf_is_valid(source_buf) and source_buf or vim.api.nvim_get_current_buf()
   local root = Util.root(source_buf) or vim.fn.getcwd()
 
@@ -75,9 +85,10 @@ end
 
 function M.append(ref, opts)
   opts = opts or {}
+  local token = Context.token(ref)
+  if token == '' then return end
   if not M.is_open() then M.open(ref and ref.bufnr) end
   local lines = vim.api.nvim_buf_get_lines(state.bufnr, 0, -1, false)
-  local token = Context.token(ref)
   if #lines == 1 and lines[1] == '' then
     vim.api.nvim_buf_set_lines(state.bufnr, 0, 1, false, { token })
   else
@@ -101,7 +112,14 @@ end
 
 function M.prompt()
   if not M.is_open() then return '' end
-  return Context.build_prompt(vim.api.nvim_buf_get_lines(state.bufnr, 0, -1, false), state.source_buf, state.root)
+  local source_win
+  if vim.api.nvim_tabpage_is_valid(state.tab) then
+    for _, win in ipairs(vim.api.nvim_tabpage_list_wins(state.tab)) do
+      if vim.api.nvim_win_get_buf(win) == state.source_buf then source_win = win break end
+    end
+  end
+  return Context.build_prompt(
+    vim.api.nvim_buf_get_lines(state.bufnr, 0, -1, false), state.source_buf, state.root, source_win)
 end
 
 function M.close()
@@ -112,14 +130,29 @@ function M.close()
   if vim.api.nvim_tabpage_is_valid(tab) then pcall(vim.api.nvim_tabpage_close, tab) end
 end
 
+function M.reply(id)
+  if not M.is_open() then M.open() end
+  if state then state.reply_to = id end
+  M.focus()
+  return state
+end
+
 function M.send(mode)
   if not M.is_open() then M.open() end
+  if sending then return end
   if not send_handler then return end
   local prompt = M.prompt()
   if vim.trim(prompt) == '' then return end
   local refs = state and vim.deepcopy(state.refs) or {}
   local root = state and state.root or Util.root()
-  send_handler(mode, prompt, refs, root)
+  sending = true
+  local done = function() sending = false end
+  local reply_to = state and state.reply_to or nil
+  local ok, err = pcall(send_handler, mode, prompt, refs, root, done, reply_to)
+  if not ok then
+    sending = false
+    vim.notify('T3 send failed: ' .. tostring(err), vim.log.levels.ERROR)
+  end
 end
 
 return M

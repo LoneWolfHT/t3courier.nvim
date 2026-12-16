@@ -8,7 +8,11 @@ function Source.new(_, config)
 end
 
 function Source:enabled()
-  return Composer.is_open() and vim.api.nvim_get_mode().mode == 'i'
+  local state = Composer.state()
+  return state ~= nil
+    and vim.api.nvim_buf_is_valid(state.bufnr)
+    and state.bufnr == vim.api.nvim_get_current_buf()
+    and vim.api.nvim_get_mode().mode == 'i'
 end
 
 function Source:get_completions(ctx, resolve)
@@ -32,8 +36,8 @@ function Source:get_completions(ctx, resolve)
   end
 
   add '@buffer'
-  add '@this'
-  add '@diagnostics'
+  add '@last'
+  add '@lastline'
   local current = Composer.state()
   local root = current and current.root or Util.root()
   for _, buf in ipairs(vim.api.nvim_list_bufs()) do
@@ -45,13 +49,13 @@ function Source:get_completions(ctx, resolve)
   resolve { items = items, is_incomplete_forward = false, is_incomplete_backward = false }
 end
 
-local M = {}
-
-function M.setup()
+function Source.setup()
   local ok, cmp = pcall(require, 'blink.cmp')
   if not ok then return end
   pcall(cmp.add_source_provider, 't3courier', { module = 't3courier.blink', name = 'T3 refs' })
   pcall(cmp.add_filetype_source, 'markdown', 't3courier')
 end
 
-return M
+-- blink.cmp loads a provider via require(module).new(opts, config), so the
+-- module itself must export the source class (with setup attached).
+return Source
