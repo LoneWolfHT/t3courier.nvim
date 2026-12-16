@@ -1,38 +1,64 @@
 local State = require('t3courier.state')
 local Notify = require('t3courier.notify')
+local Credentials = require('t3courier.credentials')
 
 local M = {}
 
-local config = { url = nil, token = nil, project_id = nil }
+local DEFAULT_URL = 'http://127.0.0.1:3773/mcp'
+local config = {
+  url = nil, token = nil, project_id = nil,
+  access = nil, expires_at = nil,
+}
 local next_id = 1
 local streams = {}
+local auth_file = nil
 
-local EVENT_META = {
+-- T3 Code's stateless transport requires this metadata on every request, not
+-- just streams; clientInfo is additionally sent on the event stream.
+local BASE_META = {
   ['io.modelcontextprotocol/protocolVersion'] = '2026-07-28',
-  ['io.modelcontextprotocol/clientCapabilities'] = { extensions = { ['io.modelcontextprotocol/events'] = {} } },
-  ['io.modelcontextprotocol/clientInfo'] = { name = 't3courier.nvim', version = '0.1.0' },
+  -- vim.json.encode({}) produces [] on the wire; the server requires an object.
+  ['io.modelcontextprotocol/clientCapabilities'] = {
+    extensions = { ['io.modelcontextprotocol/events'] = vim.empty_dict() },
+  },
 }
+local EVENT_META = vim.tbl_deep_extend('force', {}, BASE_META, {
+  ['io.modelcontextprotocol/clientInfo'] = { name = 't3courier.nvim', version = '0.1.0' },
+})
 
-function M.load_env()
-  local path = vim.fs.joinpath(vim.fn.stdpath 'config', '.env')
-  local file = io.open(path, 'r')
-  if not file then return end
-  for line in file:lines() do
-    local key, value = line:match '^%s*([%w_]+)%s*=%s*(.-)%s*$'
-    if key and key:match '^T3_' then
-      value = value:gsub('^["\']', ''):gsub('["\']$', '')
-      if vim.env[key] == nil and value ~= '' then vim.env[key] = value end
-    end
-  end
-  file:close()
+local function remove_auth_file()
+  if auth_file then pcall(vim.uv.fs_unlink, auth_file) auth_file = nil end
+end
+
+-- Keep the bearer token out of the process argument list (visible via ps).
+-- A per-process path avoids one Neovim instance unlinking another's file.
+local function auth_header()
+  if not config.token then return nil end
+  if auth_file then return auth_file end
+  local dir = vim.fn.stdpath 'cache'
+  vim.fn.mkdir(dir, 'p')
+  local path = vim.fs.joinpath(dir, ('t3courier-auth.%d'):format(vim.fn.getpid()))
+  pcall(vim.uv.fs_unlink, path)
+  local f = vim.uv.fs_open(path, 'w', 384) -- 0600
+  if not f then return nil end
+  vim.uv.fs_write(f, 'Authorization: Bearer ' .. config.token, 0)
+  vim.uv.fs_close(f)
+  auth_file = path
+  return auth_file
 end
 
 function M.setup(opts)
   opts = opts or {}
-  M.load_env()
-  config.url = opts.url or vim.env.T3_MCP_URL
-  config.token = opts.token or vim.env.T3_MCP_TOKEN
+  -- The credentials file is the primary source; opts/env remain explicit
+  -- overrides for tests and advanced setups. There is no .env file.
+  local creds = Credentials.read()
+  config.url = opts.url or vim.env.T3_MCP_URL or (creds and creds.url) or DEFAULT_URL
+  config.token = opts.token or vim.env.T3_MCP_TOKEN or (creds and creds.token)
   config.project_id = opts.project_id or vim.env.T3_PROJECT_ID
+  config.access = creds and creds.access or nil
+  config.expires_at = creds and creds.expiresAt or nil
+  remove_auth_file()
+  auth_header()
 end
 
 function M.configured()
@@ -41,8 +67,106 @@ function M.configured()
   return url ~= nil and url ~= '' and token ~= nil and token ~= ''
 end
 
+function M.url()
+  return config.url or vim.env.T3_MCP_URL or DEFAULT_URL
+end
+
+function M.access()
+  return config.access
+end
+
+function M.expires_at()
+  return config.expires_at
+end
+
+-- Called by the pairing flow after it writes the credential file, so the
+-- running Neovim can use the new token without a restart.
+function M.set_credentials(creds)
+  config.url = creds.url or config.url or DEFAULT_URL
+  config.token = creds.token
+  config.access = creds.access
+  config.expires_at = creds.expiresAt
+  remove_auth_file()
+  auth_header()
+end
+
+function M.clear_credentials()
+  config.token = nil
+  config.access = nil
+  config.expires_at = nil
+  remove_auth_file()
+end
+
 function M.project_id()
   return config.project_id
+end
+
+local function normalize_root(path)
+  return (vim.fs.normalize(path or ''):gsub('/+$', ''))
+end
+
+-- Outside MCP clients must pass an environment id to project/model tools.
+-- Any thread link has the form t3-thread://v2/<environmentId>/<threadId>.
+function M.environment_id(cb)
+  if vim.env.T3_ENV_ID then cb(vim.env.T3_ENV_ID) return end
+  M.tool('t3_thread_list', { allProjects = true, limit = 1 }, function(res, err)
+    if err or type(res) ~= 'table' then cb(nil) return end
+    local thread = res.threads and res.threads[1]
+    local link = thread and thread.link
+    local id = link and (link:match('t3%-thread://v2/([^/]+)/') or link:match('/threads/([^/]+)/'))
+    cb(id or nil)
+  end)
+end
+
+-- Pick a model from T3's catalog. No user choice is exposed.
+function M.default_model(cb)
+  M.environment_id(function(env)
+    local args = {}
+    if env then args.environmentId = env end
+    M.tool('orchestrator_capabilities', args, function(res, err)
+      if err or type(res) ~= 'table' then cb(nil) return end
+      local chosen
+      for _, provider in ipairs(res.providers or {}) do
+        if provider.canRunChildTask then
+          for _, model in ipairs(provider.models or {}) do
+            chosen = { instanceId = provider.providerInstanceId, model = model.id }
+            if model.favorite then return cb(chosen) end
+          end
+          if chosen then break end
+        end
+      end
+      cb(chosen)
+    end)
+  end)
+end
+
+-- Find the T3 project whose workspace is this checkout, creating one if T3
+-- has no project registered for it yet.
+function M.ensure_project(root, cb)
+  M.environment_id(function(env)
+  local list_args = {}
+  if env then list_args.environmentId = env end
+  M.tool('t3_project_list', list_args, function(res, err)
+    if not err and type(res) == 'table' then
+      for _, project in ipairs(res.projects or {}) do
+        local workspace = project.workspaceRoot or project.workspace_root
+        if workspace and normalize_root(workspace) == normalize_root(root) then
+          cb(project.id)
+          return
+        end
+      end
+    end
+    local create_args = { workspaceRoot = root, title = vim.fs.basename(root) }
+    if env then create_args.environmentId = env end
+    M.tool('t3_project_create', create_args, function(created, cerr)
+      if cerr or type(created) ~= 'table' then
+        cb(nil, cerr or 'project creation failed')
+        return
+      end
+      cb(created.id or created.projectId)
+    end)
+  end)
+  end)
 end
 
 local function parse_payload(body)
@@ -90,29 +214,64 @@ end
 function M.call(method, params, cb, opts)
   opts = opts or {}
   if not M.configured() then
-    cb(nil, 'T3 MCP is not configured: set T3_MCP_URL and T3_MCP_TOKEN')
+    vim.schedule(function() cb(nil, 'T3 MCP is not paired: run :T3CourierPair, or ask a T3 agent to set up t3courier') end)
     return
   end
-  local id = opts.id or next_id
-  if not opts.id then next_id = next_id + 1 end
-  if opts.events then params = vim.tbl_deep_extend('force', {}, params or {}, { _meta = EVENT_META }) end
+  local id = next_id
+  next_id = next_id + 1
+  params = vim.tbl_deep_extend('force', {}, params or {}, { _meta = opts.events and EVENT_META or BASE_META })
 
   local args = {
-    'curl', '-sS', '-X', 'POST', config.url,
+    'curl', '-sS', '-N', '--fail-with-body', '--connect-timeout', '10',
+    '--max-time', opts.stream and '0' or '30', '-X', 'POST', config.url,
     '-H', 'Content-Type: application/json',
     '-H', 'Accept: application/json, text/event-stream',
-    '-H', 'Authorization: Bearer ' .. config.token,
+  }
+  local auth = auth_header()
+  if config.token and not auth then
+    vim.schedule(function() cb(nil, 'Cannot write MCP auth file') end)
+    return
+  end
+  if auth then
+    args[#args + 1] = '-H'
+    args[#args + 1] = '@' .. auth
+  end
+  vim.list_extend(args, {
     '-H', 'mcp-protocol-version: 2026-07-28',
     '-H', 'mcp-method: ' .. method,
-    '--data-binary', '@-',
-  }
+  })
+  -- T3 Code's stateless MCP transport requires mcp-name to match params.name.
+  local routing = (method == 'tools/call' or method == 'events/stream') and params and params.name
+  if routing then
+    args[#args + 1] = '-H'
+    args[#args + 1] = 'mcp-name: ' .. routing
+  end
+  args[#args + 1] = '--data-binary'
+  args[#args + 1] = '@-'
+
+  local stdout
+  if opts.on_chunk then
+    -- libuv callbacks are fast events; all Neovim API/Vimscript calls must be
+    -- deferred to the main event loop.
+    stdout = vim.schedule_wrap(function(err, chunk)
+      if not err then opts.on_chunk(err, chunk) end
+    end)
+  end
 
   local handle = vim.system(args, {
     stdin = vim.json.encode({ jsonrpc = '2.0', id = id, method = method, params = params or {} }),
-    stdout = opts.on_chunk,
-  }, function(out)
+    stdout = stdout,
+  }, vim.schedule_wrap(function(out)
     if out.code ~= 0 then
-      cb(nil, (out.stderr and out.stderr ~= '' and out.stderr) or ('curl exited ' .. out.code))
+      local body = vim.trim(out.stdout or '')
+      local err_line = out.stderr and vim.trim(out.stderr) or ''
+      local detail = (body ~= '' and body)
+        or (err_line ~= '' and err_line)
+        or ('curl exited ' .. out.code)
+      if detail:find('invalid_mcp_credential', 1, true) then
+        detail = detail .. ' — pairing expired or was revoked; run :T3CourierPair'
+      end
+      cb(nil, detail)
       return
     end
     if opts.stream then
@@ -123,7 +282,7 @@ function M.call(method, params, cb, opts)
     if not response then cb(nil, 'Empty MCP response') return end
     if response.error then cb(nil, error_text(response)) return end
     cb(response.result, nil)
-  end)
+  end))
   return handle
 end
 
@@ -135,17 +294,60 @@ function M.tool(name, arguments, cb)
   end)
 end
 
-local function handle_notification(name, message, on_event)
+-- Settle a finished thread in T3's own list and keep courier threads grouped.
+function M.settle_thread(thread_id)
+  if not thread_id then return end
+  M.tool('t3_thread_organize', { threadId = thread_id, action = 'settle' }, function(_, err)
+    if err then Notify.report('Could not settle T3 thread: ' .. tostring(err)) end
+  end)
+  M.tool('t3_thread_group', {
+    threadId = thread_id,
+    action = 'group',
+    group = { id = 't3courier', name = 't3courier' },
+  }, function() end)
+end
+
+-- Plain HTTP POST for T3's MCP OAuth endpoints. Unlike M.call this carries no
+-- MCP headers or _meta, and it returns the raw body so callers can parse either
+-- JSON or a form-encoded response. curl callbacks are deferred to the main loop.
+function M.http_post(url, body, content_type, cb)
+  local args = {
+    'curl', '-sS', '--fail-with-body', '--connect-timeout', '10', '--max-time', '30',
+    '-X', 'POST', url, '-H', 'Content-Type: ' .. content_type,
+    '-H', 'Accept: application/json', '--data-binary', '@-',
+  }
+  vim.system(args, { stdin = body }, vim.schedule_wrap(function(out)
+    if out.code ~= 0 then
+      local detail = vim.trim(out.stdout or '')
+      if detail == '' then detail = vim.trim(out.stderr or '') end
+      cb(nil, detail ~= '' and detail or ('curl exited ' .. out.code))
+      return
+    end
+    cb(out.stdout or '')
+  end))
+end
+
+local function handle_notification(name, message, on_event, stream)
   local method = message.method or ''
   local params = message.params or {}
   if method == 'notifications/events/active' then
+    if stream then stream.healthy = true end
     if params.truncated then
       Notify.error('T3 event cursor fell behind; some thread events were missed')
     end
     if params.cursor then State.set_cursor(name, params.cursor) end
   elseif method == 'notifications/events/event' then
+    if params.data then
+      local ok, err = pcall(on_event, params.data, params)
+      if not ok then
+        Notify.error('T3 event handler failed: ' .. tostring(err))
+        return 'handler_failed' -- caller reconnects without advancing the cursor
+      end
+    end
+    if stream then stream.healthy = true end
     if params.cursor then State.set_cursor(name, params.cursor) end
-    if params.data then on_event(params.data, params) end
+  elseif method == 'notifications/events/error' then
+    Notify.error('T3 event stream error: ' .. tostring(params.error and params.error.message or 'unknown'))
   elseif method == 'notifications/events/terminated' then
     Notify.error('T3 event stream terminated: ' .. tostring(params.error and params.error.code or 'unknown'))
   end
@@ -156,44 +358,75 @@ function M.subscribe(name, on_event)
   local stream = { generation = 0, stopped = false }
   streams[name] = stream
 
-  local function start()
+  local start
+  local function reconnect(delay)
+    if stream.stopped then return end
+    stream.generation = stream.generation + 1 -- invalidate in-flight callbacks
+    if stream.handle and stream.handle.kill then pcall(stream.handle.kill, stream.handle) end
+    stream.healthy = false
+    if stream.timer then
+      stream.timer:stop()
+      stream.timer:close()
+    end
+    stream.timer = vim.uv.new_timer()
+    stream.timer:start(delay, 0, vim.schedule_wrap(function() start() end))
+  end
+
+  start = function()
     if stream.stopped then return end
     stream.generation = stream.generation + 1
     local generation = stream.generation
-    local buffer = ''
-    local params = { name = name, cursor = State.cursor(name), heartbeatMs = 30000 }
+    local buf, data_lines = '', {}
+
+    local function dispatch(message)
+      if generation ~= stream.generation or stream.stopped then return end
+      if type(message) ~= 'table' then return end
+      local ok, result = pcall(handle_notification, name, message, on_event, stream)
+      if ok and result == 'handler_failed' then
+        -- Do not advance the cursor past a failed event: reconnect from it.
+        stream.failures = (stream.failures or 0) + 1
+        reconnect(math.min(30000, 1000 * (2 ^ math.min(stream.failures - 1, 5))))
+      end
+    end
 
     local function process()
       while true do
-        local line, rest = buffer:match '^([^\n]*)\n(.*)$'
+        local line, rest = buf:match '^([^\n]*)\n(.*)$'
         if not line then break end
-        buffer = rest
-        local data = line:match '^data:%s*(.+)$'
-        if data and data ~= '[DONE]' then
-          local ok, message = pcall(vim.json.decode, data)
-          if ok and type(message) == 'table' then
-            pcall(handle_notification, name, message, on_event)
+        buf = rest
+        line = line:gsub('\r$', '')
+        if line == '' then
+          local data = table.concat(data_lines, '\n')
+          data_lines = {}
+          if data ~= '' and data ~= '[DONE]' then
+            local ok, message = pcall(vim.json.decode, data)
+            if ok then dispatch(message) end
           end
+        elseif line:match '^data:' then
+          data_lines[#data_lines + 1] = (line:match '^data:%s*(.*)$')
         end
       end
     end
 
-    local handle = M.call('events/stream', params, function(_, err)
+    local handle = M.call('events/stream', {
+      name = name, cursor = State.cursor(name), heartbeatMs = 30000,
+    }, function(_, err)
       if stream.stopped or generation ~= stream.generation then return end
-      if err and not err:match '^curl exited 0' then
+      if err then
+        stream.failures = (stream.failures or 0) + 1
         Notify.error('T3 event stream dropped: ' .. err)
+      else
+        stream.failures = 0
       end
-      local delay = math.min(30000, 1000 * (2 ^ math.min(generation - 1, 5)))
-      if stream.timer then stream.timer:stop() end
-      stream.timer = vim.uv.new_timer()
-      stream.timer:start(delay, 0, vim.schedule_wrap(start))
+      local delay = stream.failures == 0 and 1000
+        or math.min(30000, 1000 * (2 ^ math.min(stream.failures - 1, 5)))
+      reconnect(delay)
     end, {
-      id = 1000 + math.random(1, 100000),
       stream = true,
       events = true,
       on_chunk = function(_, chunk)
         if chunk and generation == stream.generation then
-          buffer = buffer .. chunk
+          buf = buf .. chunk
           process()
         end
       end,
@@ -210,9 +443,15 @@ function M.stop()
   for _, stream in pairs(streams) do
     stream.stopped = true
     if stream.handle and stream.handle.kill then pcall(stream.handle.kill, stream.handle) end
-    if stream.timer then stream.timer:stop() end
+    if stream.timer then
+      stream.timer:stop()
+      stream.timer:close()
+    end
   end
   streams = {}
+  remove_auth_file()
 end
+
+vim.api.nvim_create_autocmd('VimLeavePre', { callback = remove_auth_file })
 
 return M
