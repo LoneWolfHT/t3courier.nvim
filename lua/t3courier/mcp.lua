@@ -140,8 +140,13 @@ function M.default_model(cb)
   end)
 end
 
--- Find the T3 project whose workspace is this checkout, creating one if T3
--- has no project registered for it yet.
+local function contains(parent, child)
+  parent, child = normalize_root(parent), normalize_root(child)
+  return child == parent or child:sub(1, #parent + 1) == parent .. '/'
+end
+
+-- Find the T3 project that owns this checkout. A directory inside an existing
+-- project becomes a tracked folder of that project instead of a new project.
 function M.ensure_project(root, cb)
   M.environment_id(function(env)
   local list_args = {}
@@ -150,8 +155,19 @@ function M.ensure_project(root, cb)
     if not err and type(res) == 'table' then
       for _, project in ipairs(res.projects or {}) do
         local workspace = project.workspaceRoot or project.workspace_root
-        if workspace and normalize_root(workspace) == normalize_root(root) then
-          cb(project.id)
+        if workspace and contains(workspace, root) then
+          for _, folder in ipairs(project.trackedFolders or {}) do
+            if normalize_root(folder.path) == normalize_root(root) then cb(project.id) return end
+          end
+          if normalize_root(workspace) == normalize_root(root) then cb(project.id) return end
+          local update = { projectId = project.id, trackFolders = {
+            { path = root, name = vim.fs.basename(root) },
+          } }
+          if env then update.environmentId = env end
+          M.tool('t3_project_update', update, function(_, uerr)
+            if uerr then Notify.report('Could not track folder in T3 project: ' .. tostring(uerr)) end
+            cb(project.id)
+          end)
           return
         end
       end
