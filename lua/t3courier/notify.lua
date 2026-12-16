@@ -7,6 +7,9 @@ local hints = {
 }
 local pending = {}
 local timer = nil
+-- Real notification ids returned by the active vim.notify handler. nvim-notify
+-- requires replace to be an existing numeric id, never a made-up string key.
+local ids = {}
 
 local function send(kind, messages)
   local n = #messages
@@ -19,10 +22,19 @@ local function send(kind, messages)
     body = first .. string.format(' (+%d more)%s', n - 1, hint and (' · ' .. hint) or '')
   end
   local opts = { title = '[T3 ' .. kind .. ']', timeout = sticky[kind] and false or 5000 }
-  if sticky[kind] then opts.replace = 't3-' .. kind end
+  if sticky[kind] then opts.replace = ids[kind] end
   local level = sticky[kind] and vim.log.levels.WARN or vim.log.levels.INFO
   if kind == 'error' then level = vim.log.levels.ERROR end
-  vim.notify(body, level, opts)
+  local result = vim.notify(body, level, opts)
+  if sticky[kind] then
+    -- nvim-notify returns { id = number }; other handlers may return the id
+    -- directly. Reset to nil when the handler did not accept the notify, so a
+    -- later send never reuses a stale id.
+    local new_id = type(result) == 'table' and type(result.id) == 'number' and result.id
+      or type(result) == 'number' and result
+      or nil
+    ids[kind] = new_id
+  end
 end
 
 local function flush()
@@ -53,8 +65,12 @@ function M.review(message) M.notify('review', message) end
 function M.error(message) M.notify('error', message) end
 
 function M.clear(kind)
-  if not sticky[kind] then return end
-  vim.notify('', vim.log.levels.INFO, { title = '[T3 ' .. kind .. ']', timeout = 1, replace = 't3-' .. kind })
+  if not sticky[kind] or not ids[kind] then return end
+  local result = vim.notify('', vim.log.levels.INFO,
+    { title = '[T3 ' .. kind .. ']', timeout = 1, replace = ids[kind] })
+  ids[kind] = type(result) == 'table' and type(result.id) == 'number' and result.id
+    or type(result) == 'number' and result
+    or nil
 end
 
 return M

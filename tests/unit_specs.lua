@@ -316,4 +316,30 @@ check(input_msg and input_msg:find('(+1 more)', 1, true),
 check(input_msg, 'input hint is wrong: ' .. vim.inspect(captured))
 print('unit_specs: notify ok')
 
+-- Sticky sends must replace a real id returned by vim.notify, never a made-up
+-- string key (nvim-notify errors with "Invalid notification to replace").
+local next_id, sent = 0, {}
+vim.notify = function(msg, _, opts)
+  local replace = opts.replace
+  if replace ~= nil then
+    local valid = false
+    for _, entry in ipairs(sent) do
+      if entry.id == replace then valid = true break end
+    end
+    check(type(replace) == 'number' and valid,
+      'sticky notify passed an invalid replace id: ' .. vim.inspect(replace))
+  end
+  next_id = next_id + 1
+  sent[#sent + 1] = { id = next_id, msg = msg }
+  return { id = next_id }
+end
+Notify.notify('report', 'first')
+check(wait_for(function() return #sent == 1 end, 2000), 'first sticky notify not flushed')
+Notify.notify('report', 'second')
+check(wait_for(function() return #sent == 2 end, 2000), 'second sticky notify not flushed')
+Notify.clear('report')
+check(sent[#sent].msg == '', 'clear did not replace the current notification')
+vim.notify = original_notify
+print('unit_specs: notify replace ids ok')
+
 print('unit_specs: PASS')
