@@ -12,6 +12,7 @@ local function floating(lines, opts)
   local row = math.max(1, math.floor((vim.o.lines - height) / 2) - (opts.row_offset or 0))
   local col = math.floor((vim.o.columns - width) / 2) + (opts.col_offset or 0)
   local bufnr = vim.api.nvim_create_buf(false, true)
+  vim.bo[bufnr].bufhidden = 'wipe'
   vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
   local win = vim.api.nvim_open_win(bufnr, true, {
     relative = 'editor', width = width, height = height, row = row, col = col,
@@ -36,7 +37,9 @@ local function open_file(path, line, root)
   local bufnr, win = floating(lines, { width = 100, height = math.min(35, #lines + 2), col_offset = 3, row_offset = 2 })
   local ft = vim.filetype.match { filename = abs }
   if ft then vim.bo[bufnr].filetype = ft end
-  vim.api.nvim_buf_set_name(bufnr, abs)
+  -- Keep this a scratch buffer; naming it to a real file raises E95 when that
+  -- file is already open in another buffer.
+  vim.b[bufnr].t3_path = abs
   vim.bo[bufnr].modifiable = false
   vim.api.nvim_win_set_cursor(win, { math.min(line, math.max(1, #lines)), 0 })
   vim.keymap.set('n', 'q', function() close(bufnr, win) end, { buffer = bufnr, silent = true })
@@ -46,10 +49,9 @@ end
 local function reference_under_cursor(bufnr)
   local line = vim.api.nvim_get_current_line()
   local col = vim.api.nvim_win_get_cursor(0)[2] + 1
-  local pattern = '([%w_%.%/%-]+):L(%d+)(%-L%d+)?'
-  for path, start, finish in line:gmatch(pattern) do
-    local s, e = line:find(path .. ':L' .. start, 1, true)
-    if s and col >= s and col <= e + (finish and #finish or 0) then
+  for pos, path, start, finish in line:gmatch('()([%w_%.%/%-]+):L(%d+)(%-L%d+)?') do
+    local last_pos = pos + #path + 2 + #start + (finish and #finish or 0) - 1
+    if col >= pos and col <= last_pos then
       local last = finish and tonumber(finish:match '%d+') or tonumber(start)
       return path, tonumber(start), last
     end

@@ -12,6 +12,7 @@ local function age(thread)
 end
 
 function M.open()
+  cache = {}
   local ok, pickers = pcall(require, 'telescope.pickers')
   if not ok then Notify.error('telescope.nvim is required for <leader>tt') return end
   local finders = require('telescope.finders')
@@ -25,7 +26,7 @@ function M.open()
   for id, thread in pairs(Threads.all(root)) do
     entries[#entries + 1] = {
       value = thread,
-      display = ('%-42s %-10s %-8s %s'):format(thread.title:sub(1, 42), thread.status or '', thread.mode or '', age(thread)),
+      display = ('%-42s %-10s %-8s %s'):format((thread.title or 'thread'):sub(1, 42), thread.status or '', thread.mode or '', age(thread)),
       ordinal = thread.title,
     }
   end

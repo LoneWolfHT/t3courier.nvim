@@ -1,6 +1,10 @@
 local M = {}
 
-local sticky = { input = true, anomaly = true, report = true, overlap = true, error = true }
+local sticky = { input = true, report = true, overlap = true, error = true }
+local hints = {
+  input = '<leader>ta', report = '<leader>ta',
+  overlap = '<leader>tr', review = ']c', changes = '<leader>ta',
+}
 local pending = {}
 local timer = nil
 
@@ -11,7 +15,8 @@ local function send(kind, messages)
     body = messages[1]
   else
     local first = messages[1]:gsub('%s*·.*$', '')
-    body = first .. string.format(' (+%d more) · <leader>tt', n - 1)
+    local hint = hints[kind]
+    body = first .. string.format(' (+%d more)%s', n - 1, hint and (' · ' .. hint) or '')
   end
   local opts = { title = '[T3 ' .. kind .. ']', timeout = sticky[kind] and false or 5000 }
   if sticky[kind] then opts.replace = 't3-' .. kind end
@@ -21,9 +26,12 @@ local function send(kind, messages)
 end
 
 local function flush()
+  local spent = timer
   timer = nil
-  for kind, messages in pairs(pending) do send(kind, messages) end
-  pending = {}
+  if spent then pcall(function() spent:close() end) end
+  local batch = pending
+  pending = {} -- survive notifications queued reentrantly while sending
+  for kind, messages in pairs(batch) do send(kind, messages) end
 end
 
 function M.notify(kind, message)
@@ -39,9 +47,9 @@ end
 function M.done(message) M.notify('done', message) end
 function M.changes(message) M.notify('changes', message) end
 function M.input(message) M.notify('input', message) end
-function M.anomaly(message) M.notify('anomaly', message) end
 function M.report(message) M.notify('report', message) end
 function M.overlap(message) M.notify('overlap', message) end
+function M.review(message) M.notify('review', message) end
 function M.error(message) M.notify('error', message) end
 
 function M.clear(kind)
