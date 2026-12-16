@@ -3,15 +3,22 @@ local Threads = require('t3courier.threads')
 local Notify = require('t3courier.notify')
 local Util = require('t3courier.util')
 local Save = require('t3courier.save')
+local MCP = require('t3courier.mcp')
 
 local M = {}
 
 local session = nil
 
+local function system_git(args, cwd, cb, stdin)
+  vim.system(vim.list_extend({ 'git' }, args), { cwd = cwd, text = true, stdin = stdin }, vim.schedule_wrap(function(out)
+    cb(out)
+  end))
+end
+
 local function git(args, cwd, cb, stdin)
-  vim.system(vim.list_extend({ 'git' }, args), { cwd = cwd, text = true, stdin = stdin }, function(out)
-    cb(out.code == 0, vim.trim(out.stdout or ''), out.stderr or '')
-  end)
+  system_git(args, cwd, function(out)
+    cb(out.code == 0, vim.trim(out.stdout or ''), out.stderr or '', out.code)
+  end, stdin)
 end
 
 local function scope(thread)
@@ -57,7 +64,7 @@ local function unlock()
 end
 
 local function card(thread, text)
-  local lines = { ' T3: rebasing', '', ' ' .. thread.title, ' ' .. text, '', ' edits locked until done' }
+  local lines = { ' T3: merging', '', ' ' .. thread.title, ' ' .. text, '', ' edits locked until review' }
   local width = math.min(64, vim.o.columns - 8)
   local height = #lines + 2
   local bufnr = vim.api.nvim_create_buf(false, true)
@@ -70,86 +77,271 @@ local function card(thread, text)
   return bufnr, win
 end
 
-local function parse_conflicts(root, files)
-  local conflicts = {}
-  for _, rel in ipairs(files) do
-    local abs = Util.abspath(rel, root)
-    local data = Util.read_file(abs)
-    if data then
-      local lines = vim.split(data, '\n', { plain = true })
-      local i = 1
-      while i <= #lines do
-        if lines[i]:match '^<<<<<<< OURS' then
-          local start = i
-          local mid, finish
-          for j = i + 1, #lines do
-            if lines[j]:match '^=======' and not mid then mid = j end
-            if lines[j]:match '^>>>>>>> THEIRS' then finish = j break end
-          end
-          if mid and finish then
-            local ours, theirs = {}, {}
-            for j = start + 1, mid - 1 do ours[#ours + 1] = lines[j] end
-            for j = mid + 1, finish - 1 do theirs[#theirs + 1] = lines[j] end
-            local bufnr = vim.fn.bufadd(abs)
-            if not vim.api.nvim_buf_is_loaded(bufnr) then vim.fn.bufload(bufnr) end
-            conflicts[#conflicts + 1] = { bufnr = bufnr, start = start, stop = finish, ours = ours, theirs = theirs }
-            i = finish
-          end
-        end
-        i = i + 1
-      end
+function M.capture_base(thread, cb)
+  if not thread.worktree then if cb then cb() end return end
+  git({ '-C', thread.worktree, 'rev-parse', 'HEAD' }, thread.root, function(ok, out)
+    if ok and out ~= '' then
+      thread.base_commit = out
+      State.set_thread(thread.id, thread, thread.root)
     end
-  end
-  return conflicts
+    if cb then cb() end
+  end)
 end
 
-local function finish_merge(root, files)
-  if not session then return end
-  unlock()
-  vim.cmd 'silent! checktime'
-  local conflicts = parse_conflicts(root, files)
-  if #conflicts > 0 then
-    if pcall(require, 't3courier.review') then
-      local Review = require('t3courier.review')
-      pcall(Review.setup)
-      pcall(Review.show, conflicts)
+-- Agent changes = everything differing from the worktree's base commit,
+-- including staged/committed edits, untracked files and deletions.
+local function agent_files(thread, cb)
+  if not thread.base_commit then
+    Notify.error('Thread has no worktree base commit; cannot merge safely')
+    cb({})
+    return
+  end
+  local base = thread.base_commit
+  local files = {}
+  local function add(path)
+    if path ~= '' and not vim.tbl_contains(files, path) then files[#files + 1] = path end
+  end
+  -- -z avoids quote-mangled paths; --no-renames keeps the old path visible as
+  -- a deletion instead of silently losing it.
+  system_git({ '-C', thread.worktree, 'diff', '--no-renames', '--name-only', '-z', base },
+    thread.root, function(out)
+      if out.code ~= 0 then
+        Notify.error('Could not read agent diff: ' .. tostring(out.stderr))
+        cb({})
+        return
+      end
+      for path in ((out.stdout or '') .. '\0'):gmatch('([^%z]+)%z') do add(path) end
+      system_git({ '-C', thread.worktree, 'ls-files', '--others', '--exclude-standard', '-z' },
+        thread.root, function(untracked)
+          if untracked.code ~= 0 then
+            Notify.error('Could not list agent files: ' .. tostring(untracked.stderr))
+            cb(files)
+            return
+          end
+          for path in ((untracked.stdout or '') .. '\0'):gmatch('([^%z]+)%z') do add(path) end
+          cb(files)
+        end)
+    end)
+end
+
+local function sha(data)
+  return vim.fn.sha256(data or '')
+end
+
+-- A file overlaps when the user's current version differs from the commit the
+-- agent started from. Such files always go back to the agent.
+local function overlap_files(thread, files, cb)
+  local base = thread.base_commit or 'HEAD'
+  local overlap = {}
+  local pending = #files
+  if pending == 0 then cb(overlap) return end
+  for _, rel in ipairs(files) do
+    system_git({ '-C', thread.worktree, 'show', base .. ':' .. rel }, thread.root, function(out)
+      local ancestor = out.code == 0 and out.stdout or nil
+      local ours = Util.read_file(Util.abspath(rel, thread.root))
+      if ancestor then
+        -- A user deletion counts as an overlap too; so does any edit.
+        if not ours or sha(ancestor) ~= sha(ours) then overlap[#overlap + 1] = rel end
+      elseif ours then
+        overlap[#overlap + 1] = rel
+      end
+      pending = pending - 1
+      if pending == 0 then cb(overlap) end
+    end)
+  end
+end
+
+local function split_lines(text)
+  if not text or text == '' then return {} end
+  local lines = vim.split(text, '\n', { plain = true })
+  if lines[#lines] == '' then lines[#lines] = nil end
+  return lines
+end
+
+-- Build OURS/THEIRS review blocks from a per-hunk diff of before vs agent.
+local function diff_blocks(bufnr, before, after)
+  local a, b = split_lines(before), split_lines(after)
+  local diff = (vim.text and vim.text.diff or vim.diff)
+  local ok, hunks = pcall(diff, before or '', after or '', { result_type = 'indices' })
+  if not ok or type(hunks) ~= 'table' then
+    return { { bufnr = bufnr, start = 1, stop = math.max(1, #a), ours = a, theirs = b } }
+  end
+  local blocks = {}
+  for _, h in ipairs(hunks) do
+    local a_start, a_count, b_start, b_count = h[1], h[2], h[3], h[4]
+    local ours, theirs = {}, {}
+    for i = a_start, a_start + a_count - 1 do ours[#ours + 1] = a[i] or '' end
+    for i = b_start, b_start + b_count - 1 do theirs[#theirs + 1] = b[i] or '' end
+    -- For a pure insert, a_start is the line after which to insert (0 = before
+    -- the first line). Represent it as a zero-width block: stop == start - 1.
+    local start, stop
+    if a_count == 0 and a_start == 0 and #a == 0 then
+      -- Empty file: the buffer's single empty line is the "before" content.
+      start, stop = 1, 1
+    elseif a_count == 0 then
+      start, stop = a_start + 1, a_start
+    else
+      start, stop = a_start, a_start + a_count - 1
     end
-    Notify.overlap(('%d conflicts to resolve · ]c'):format(#conflicts))
+    blocks[#blocks + 1] = { bufnr = bufnr, start = start, stop = stop, ours = ours, theirs = theirs }
+  end
+  return blocks
+end
+
+local function present_review(root, files)
+  if not session then return end
+  local thread = session.thread
+  local blocks = {}
+  local deletions = {}
+  local pending = #files
+  local function done()
+    unlock()
+    if #blocks > 0 then
+      local ok, Review = pcall(require, 't3courier.review')
+      if ok then
+        pcall(Review.setup)
+        -- Only mark merged once every review block has been resolved, so an
+        -- interrupted review can be retried with <leader>tr.
+        local buffers, seen = {}, {}
+        for _, block in ipairs(blocks) do
+          if not seen[block.bufnr] then
+            seen[block.bufnr] = true
+            buffers[#buffers + 1] = block.bufnr
+          end
+        end
+        local remaining = #buffers
+        local function finish_review()
+          if remaining <= 0 then return end
+          remaining = remaining - 1
+          if remaining > 0 then return end
+          for _, b in ipairs(buffers) do Review.set_on_resolved(b, nil) end
+          thread.merged = true
+          thread.status = 'settled'
+          State.set_thread(thread.id, thread, root)
+          MCP.settle_thread(thread.id)
+        end
+        local shown, show_err = pcall(Review.show, blocks)
+        if not shown then Notify.error('Could not open review: ' .. tostring(show_err)) end
+        -- Review.show clears each buffer first, so register callbacks after it.
+        for _, b in ipairs(buffers) do
+          Review.set_on_resolved(b, function(bufnr, kind)
+            local deleted_path = deletions[bufnr]
+            if deleted_path and kind == 'theirs' then
+              local ok, result = pcall(vim.fn.delete, deleted_path)
+              if not ok or result ~= 0 then
+                Notify.error('Could not delete ' .. deleted_path)
+              elseif vim.api.nvim_buf_is_valid(bufnr) then
+                pcall(vim.api.nvim_buf_delete, bufnr, { force = true })
+              end
+            end
+            finish_review()
+          end)
+        end
+      end
+      Notify.review(('%d changes to review · ao ours / at theirs / ac custom · co ct ce add custom'):format(#blocks))
+    else
+      thread.merged = true
+      thread.status = 'settled'
+      State.set_thread(thread.id, thread, root)
+      MCP.settle_thread(thread.id)
+      Notify.done(('%s merged'):format(thread.title))
+    end
+  end
+  if pending == 0 then done() return end
+
+  for _, rel in ipairs(files) do
+    local root_path = Util.abspath(rel, root)
+    local before = Util.read_file(root_path)
+    local after = Util.read_file(vim.fs.joinpath(thread.worktree, rel))
+    if before and after then
+      local bufnr = vim.fn.bufadd(root_path)
+      if not vim.api.nvim_buf_is_loaded(bufnr) then vim.fn.bufload(bufnr) end
+      vim.list_extend(blocks, diff_blocks(bufnr, before, after))
+    elseif before and not after then
+      -- The agent deleted the file. Show it as a reviewable block; accepting
+      -- THEIRS (empty) deletes the file when the block resolves.
+      local bufnr = vim.fn.bufadd(root_path)
+      if not vim.api.nvim_buf_is_loaded(bufnr) then vim.fn.bufload(bufnr) end
+      local lines = split_lines(before)
+      blocks[#blocks + 1] = { bufnr = bufnr, start = 1, stop = math.max(1, #lines), ours = lines, theirs = {} }
+      deletions[bufnr] = root_path
+    elseif after and not before then
+      -- A new agent file has no "before" to review; take it directly.
+      vim.fn.mkdir(vim.fs.dirname(root_path), 'p')
+      Util.write_file(root_path, after)
+    end
+    pending = pending - 1
+    if pending == 0 then done() end
   end
 end
 
 function M.on_settled(thread)
   if not thread.reconciling or not session then return end
+  if session.thread.id ~= thread.id then return end
   local root = thread.root
-  local files = scope(thread)
-  local worktree = thread.worktree
-  for _, rel in ipairs(files) do
-    local from = vim.fs.joinpath(worktree, rel)
-    local data = Util.read_file(from)
-    if data then
-      local to = Util.abspath(rel, root)
-      vim.fn.mkdir(vim.fs.dirname(to), 'p')
-      Util.write_file(to, data)
-    end
-  end
   thread.reconciling = nil
-  thread.status = 'done'
+  present_review(root, thread.agent_files or scope(thread))
+end
+
+-- Abort an in-flight rebase and restore editability (e.g. a failed send/read).
+function M.abort(thread)
+  if not session then return end
+  if thread and thread.id ~= session.thread.id then return end
+  if thread then
+    thread.reconciling = nil
+    State.set_thread(thread.id, thread, thread.root or session.thread.root)
+  end
+  unlock()
+end
+
+function M.cancel(settle)
+  if not session then
+    Notify.error('No merge is in progress')
+    return
+  end
+  local thread = session.thread
+  M.abort(thread)
+  if settle ~= false then
+    thread.status = 'settled'
+    State.set_thread(thread.id, thread, thread.root or Util.root() or vim.fn.getcwd())
+    MCP.settle_thread(thread.id)
+  end
+  Notify.done('Merge cancelled — buffers unlocked')
+end
+
+function M.cancel_all()
+  if not session then Notify.error('No merge in progress') return end
+  local ok, Review = pcall(require, 't3courier.review')
+  if not ok then return end
+  Review.accept_all('ours')
+  pcall(vim.cmd 'wa')
+  M.cancel()
+  Notify.done('All agent changes rejected')
+end
+
+function M.pause()
+  if not session then Notify.error('No merge in progress') return end
+  local ok, Review = pcall(require, 't3courier.review')
+  if not ok then return end
+  local thread = session.thread
+  local root = thread.root or Util.root() or vim.fn.getcwd()
+  local remaining = {}
+  for _, bufnr in ipairs(Review.buffers_with_blocks()) do
+    local name = vim.api.nvim_buf_get_name(bufnr)
+    if name ~= '' then remaining[#remaining + 1] = Util.relpath(name, root) end
+  end
+  Review.accept_all('ours', true)
+  pcall(vim.cmd 'wa')
+  thread.review_paused = true
+  thread.review_remaining = remaining
   State.set_thread(thread.id, thread, root)
-  finish_merge(root, files)
+  M.cancel(false)
+  Notify.done('Merge paused — the remaining changes are kept for review')
 end
 
 function M.collect(thread, cb)
   if not thread.worktree then cb({}) return end
-  git({ '-C', thread.worktree, 'diff', '--name-only' }, thread.root, function(ok, out)
-    local files = {}
-    if ok then
-      for line in (out .. '\n'):gmatch '[^\n]+\n' do
-        local path = vim.trim(line)
-        if path ~= '' then files[#files + 1] = path end
-      end
-    end
-    cb(files)
-  end)
+  agent_files(thread, cb)
 end
 
 function M.start()
@@ -157,61 +349,138 @@ function M.start()
   local root = Util.root() or vim.fn.getcwd()
   local current
   for _, thread in pairs(State.threads(root)) do
-    if thread.mode == 'write' and thread.worktree and thread.status ~= 'settled' then
+    if thread.mode == 'write' and thread.worktree and thread.status == 'done' and not thread.merged
+        and vim.fn.isdirectory(thread.worktree) ~= 0 then
+      thread.reconciling = nil -- a reapply interrupted by a restart is stale
       if not current or (thread.started_at or 0) > (current.started_at or 0) then current = thread end
     end
   end
   if not current then Notify.error('No finished worktree thread to merge') return end
-  if not current.worktree or vim.fn.isdirectory(current.worktree) == 0 then
-    Notify.error('The thread worktree is missing') return
+
+  if current.review_paused then
+    local files = current.review_remaining or scope(current)
+    current.review_paused = nil
+    State.set_thread(current.id, current, root)
+    Save.all(root)
+    session = { thread = current, locked = lock_buffers(root, scope(current)) }
+    present_review(root, files)
+    return
+  end
+
+  -- Re-showing blocks over an unresolved review corrupts the buffer. Refuse
+  -- until the current review is resolved.
+  local review_ok, Review = pcall(require, 't3courier.review')
+  if review_ok then
+    for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+      if vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].buftype == '' then
+        local name = vim.api.nvim_buf_get_name(buf)
+        if name ~= '' and Review.count(buf) > 0
+            and vim.tbl_contains(scope(current), Util.relpath(name, root)) then
+          Notify.error('Resolve the current review blocks before merging again')
+          return
+        end
+      end
+    end
   end
 
   Save.all(root)
-  local files = scope(current)
-  local locked = lock_buffers(root, files)
-  session = { thread = current, locked = locked }
 
-  local overlap = false
-  for _, path in ipairs(current.agent_files or {}) do
-    if vim.tbl_contains(current.user_files or {}, path) then overlap = true end
+  session = { thread = current, locked = lock_buffers(root, scope(current)) }
+  local my_session = session
+
+  local function valid()
+    return session == my_session
   end
-  session.card_buf, session.card_win = card(current, overlap and 'overlap — asking agent to reapply' or 'applying changes')
 
-  if overlap then
-    git({ '-C', current.worktree, 'add', '-A' }, root, function(ok)
-      if not ok then unlock() Notify.error('Could not snapshot agent work') return end
-      git({ '-C', current.worktree, '-c', 'user.name=T3 Courier', '-c', 'user.email=t3@local', 'commit', '-m', 't3 rebase snapshot' }, root, function()
-        for _, rel in ipairs(files) do
-          local data = Util.read_file(Util.abspath(rel, root))
-          if data then
-            local to = vim.fs.joinpath(current.worktree, rel)
+  local function replace_card(text)
+    if not valid() then return end
+    if session.card_win and vim.api.nvim_win_is_valid(session.card_win) then
+      vim.api.nvim_win_close(session.card_win, true)
+    end
+    if session.card_buf and vim.api.nvim_buf_is_valid(session.card_buf) then
+      vim.api.nvim_buf_delete(session.card_buf, { force = true })
+    end
+    session.card_buf, session.card_win = card(current, text)
+  end
+
+  local function recover()
+    if not valid() then return end
+    current.reconciling = nil
+    State.set_thread(current.id, current, root)
+    unlock()
+    Notify.error('Rebase could not be sent — merge cancelled, try <leader>tr again')
+  end
+
+  local function ask_reapply()
+    if not valid() then return end
+    current.reconciling = true
+    State.set_thread(current.id, current, root)
+    Threads.send(current.id,
+      'Your work was committed in the worktree. The user has since changed some of the same files; those current versions are now in your worktree. Please reapply your changes on top of them and resolve any overlap. Do not revert the user\'s changes.',
+      { mode = 'auto', cb = function(ok) if not ok then recover() end end })
+    Notify.report('agent asked to reapply changes · <leader>ta')
+  end
+
+  replace_card('checking for overlap')
+
+  -- Only agent-touched files can overlap; a user edit to an untouched file is
+  -- not a reason to ask the agent to reapply.
+  agent_files(current, function(changed)
+    if not valid() then return end
+    current.agent_files = changed
+    State.set_thread(current.id, current, root)
+    if #changed == 0 then
+      current.merged = true
+      current.status = 'settled'
+      State.set_thread(current.id, current, root)
+      MCP.settle_thread(current.id)
+      unlock()
+      Notify.done('nothing to merge')
+      return
+    end
+    overlap_files(current, changed, function(overlap)
+      if not valid() then return end
+      if #overlap == 0 then
+        present_review(root, changed)
+        return
+      end
+      replace_card('overlap — asking agent to reapply')
+
+      local function after_snapshot()
+        if not valid() then return end
+        local pending = #overlap
+        for _, rel in ipairs(overlap) do
+          local ours = Util.read_file(Util.abspath(rel, root))
+          local to = vim.fs.joinpath(current.worktree, rel)
+          if ours then
             vim.fn.mkdir(vim.fs.dirname(to), 'p')
-            Util.write_file(to, data)
+            Util.write_file(to, ours)
+          else
+            pcall(vim.fn.delete, to) -- user deletion must reach the agent
           end
+          pending = pending - 1
+          if pending == 0 then ask_reapply() end
         end
-        current.reconciling = true
-        current.notified = nil
-        State.set_thread(current.id, current, root)
-        Threads.send(current.id,
-          'Your work was committed in the worktree. The user has since changed some of the same files; those current versions are now in your worktree. Please reapply your changes on top of them and resolve any overlap. Do not revert the user\'s changes.',
-          { mode = 'auto' })
-        Notify.report('agent asked to reapply changes · <leader>to')
+      end
+
+      -- Snapshot uncommitted agent work. If the agent already committed,
+      -- there is nothing to stage — skip the empty commit and reapply anyway.
+      git({ '-C', current.worktree, 'add', '-A' }, root, function(ok)
+        if not valid() then return end
+        if not ok then recover() return end
+        git({ '-C', current.worktree, 'diff', '--cached', '--quiet' }, root, function(clean)
+          if not valid() then return end
+          if clean then after_snapshot() return end
+          git({ '-C', current.worktree, '-c', 'user.name=T3 Courier',
+            '-c', 'user.email=t3@local', 'commit', '-m', 't3 rebase snapshot' }, root, function(commit_ok)
+            if not valid() then return end
+            if not commit_ok then recover() return end
+            after_snapshot()
+          end)
+        end)
       end)
     end)
-  else
-    git({ '-C', current.worktree, 'diff', '--binary' }, root, function(ok, patch, err)
-      if not ok then unlock() Notify.error('Could not read agent diff: ' .. err) return end
-      if patch == '' then unlock() Notify.done('nothing to merge') return end
-      git({ 'apply', '--3way', '--whitespace=nowarn' }, root, function(applied, _, apply_err)
-        if not applied then
-          unlock()
-          Notify.error('Merge failed: ' .. apply_err)
-          return
-        end
-        finish_merge(root, files)
-      end, patch)
-    end)
-  end
+  end)
 end
 
 return M
