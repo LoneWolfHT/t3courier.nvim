@@ -71,7 +71,7 @@ Paste this into a T3 Code thread to pair Neovim.
 > 1. Find `scripts/pair-init.lua` under my Neovim config or data directories. **Expected:** one file at that path relative to the plugin folder. If you find none or several, stop and ask me.
 > 2. Show me the path and confirm it is the right Neovim install. **Expected:** my yes. If no, stop.
 > 3. Check that my Neovim config calls `require('t3courier').setup()`. **Expected:** it does. If not, add it and ask me to restart Neovim if it is running.
-> 4. Run `nvim --headless -u "<that path>"` — set `T3_MCP_URL` only if T3 Code uses a non-default local URL. **Expected:** a last line starting with `PAIRED` or `FAILED`. Report that line. If it says `FAILED`, stop and report the reason.
+> 4. Run `nvim --headless -u "<that path>"`. It finds T3 Code's CLI through `T3CODE_CLI_PATH` (override with `T3_BIN`); set `T3_MCP_URL` only if T3 Code uses a non-default local URL. **Expected:** a last line starting with `PAIRED` or `FAILED`. Report that line. If it says `FAILED`, stop and report the reason.
 
 ## Keymaps and commands
 
@@ -138,7 +138,7 @@ Notifications do not steal focus. A `finished` message means no worktree files w
 
 - Neovim 0.12+; T3 Code 0.1.15+ (tested with 0.1.16).
 - `curl` for T3 calls; `git` for write tasks and merging. The merge path assumes git; `.hg` checkouts are unsupported for write tasks.
-- `t3` on `PATH` when pairing from Neovim. The agent-assisted flow can locate the binary and use it directly; see the prompt in [Pairing](#pairing).
+- `t3` on `PATH` when pairing from Neovim. The agent-assisted flow also reads `T3CODE_CLI_PATH`, falls back to `~/.t3/bin/t3`, or accepts `T3_BIN`; see the prompt in [Pairing](#pairing).
 - Optional: [telescope.nvim](https://github.com/nvim-telescope/telescope.nvim) is needed for `<leader>tt`; pressing it without telescope reports `telescope.nvim is required for <leader>tt`. [blink.cmp](https://github.com/saghen/blink.cmp) provides `@` completion. Stock Neovim shows notification text in `:messages`.
 
 ## Terms
@@ -170,7 +170,7 @@ T3 Code organizes work into projects. When you send a task, the plugin looks for
 - **`Launch failed` mentions `invalid_mcp_credential` / expired or revoked** — get a new code and run `:T3CourierPair` again.
 - **401 after pairing** — a `T3_MCP_TOKEN` or `token = ...` setting wins over the paired token; remove it and restart Neovim.
 - **Curl connection error** — T3 is not running or its URL is wrong; set `url` in `setup()` or start Neovim with `T3_MCP_URL` set, then restart.
-- **Agent setup fails with `ENOENT` for `t3`** — point `T3_BIN` at the binary or pair from Neovim with a code from T3 Code's UI/settings.
+- **Agent setup reports `T3 CLI not found`** — the script reads `T3CODE_CLI_PATH` and `~/.t3/bin/t3` automatically; if the CLI is elsewhere, set `T3_BIN` to its full path or pair from Neovim with a code from T3 Code's UI/settings.
 - **`<leader>tt` reports `telescope.nvim is required`** — install telescope.nvim; **no `@` completion** — install blink.cmp.
 - **`No T3 threads started from this project` / `No finished worktree thread to merge`** — use a real file in the project you sent from; see [Review and merge](#review-and-merge) for other causes.
 - **`another Neovim instance (pid N) is using t3courier state`** — two Neovim instances share one state file; use one at a time.

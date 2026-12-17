@@ -12,6 +12,21 @@ local function b64url(raw)
   return (vim.base64.encode(raw):gsub('+', '-'):gsub('/', '_'):gsub('=+$', ''))
 end
 
+-- T3 Code exports T3CODE_CLI_PATH to its agents, but the CLI is often not on
+-- PATH. Prefer an explicit override, then that path, then PATH, then the usual
+-- user-level install location.
+function M.cli_path()
+  local explicit = vim.env.T3_BIN or vim.env.T3CODE_CLI_PATH
+  if explicit and explicit ~= '' then return explicit end
+  if vim.fn.executable('t3') == 1 then return 't3' end
+  local home = vim.env.HOME
+  if home then
+    local candidate = vim.fs.joinpath(home, '.t3', 'bin', 't3')
+    if vim.fn.executable(candidate) == 1 or vim.uv.fs_stat(candidate) then return candidate end
+  end
+  return 't3'
+end
+
 function M.pkce_challenge(verifier)
   local hex = Util.sha256(verifier)
   local raw = hex:gsub('%x%x', function(h) return string.char(tonumber(h, 16)) end)

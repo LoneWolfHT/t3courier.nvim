@@ -16,7 +16,7 @@ local MCP = require('t3courier.mcp')
 local Pair = require('t3courier.pair')
 
 local url = vim.env.T3_MCP_URL or 'http://127.0.0.1:3773/mcp'
-local t3 = vim.env.T3_BIN or 't3'
+local t3 = Pair.cli_path()
 MCP.setup { url = url }
 
 local done, ok, detail
@@ -37,9 +37,16 @@ local function mint(cb)
     table.insert(args, 1, '/c')
     table.insert(args, 1, 'cmd')
   end
-  vim.system(args, { text = true }, vim.schedule_wrap(function(out)
+  -- vim.system throws on a missing binary; turn that into a FAILED line so an
+  -- agent running this script can see the reason instead of a Lua traceback.
+  local started, err = pcall(vim.system, args, { text = true }, vim.schedule_wrap(function(out)
     if out.code ~= 0 then
-      cb(nil, 't3 auth pairing create failed: ' .. vim.trim(out.stderr or out.stdout or ''))
+      local why = vim.trim(out.stderr or out.stdout or '')
+      if why:find('ENOENT', 1, true) or why:find('not found', 1, true) or out.code == 127 then
+        cb(nil, ('T3 CLI not found at "%s" — set T3_BIN to its full path'):format(t3))
+        return
+      end
+      cb(nil, ('t3 auth pairing create failed with "%s": %s'):format(t3, why))
       return
     end
     local decoded, data = pcall(vim.json.decode, vim.trim(out.stdout or ''))
@@ -49,6 +56,9 @@ local function mint(cb)
     end
     cb(data.credential)
   end))
+  if not started then
+    cb(nil, ('T3 CLI could not be started at "%s": %s'):format(t3, tostring(err)))
+  end
 end
 
 mint(function(code, err)

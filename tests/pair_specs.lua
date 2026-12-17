@@ -14,6 +14,34 @@ local Pair = require('t3courier.pair')
 -- The agent-facing entry point must parse (it is the one thing agents run).
 check(loadfile(root .. '/scripts/pair-init.lua'), 'scripts/pair-init.lua does not parse')
 
+-- Agent setup often runs with the T3 CLI off PATH. Explicit overrides win,
+-- then T3 Code's exported path, then PATH, then the user-level install.
+local saved_bin, saved_cli, saved_path, saved_home =
+  vim.env.T3_BIN, vim.env.T3CODE_CLI_PATH, vim.env.PATH, vim.env.HOME
+local function restore_env()
+  vim.env.T3_BIN, vim.env.T3CODE_CLI_PATH, vim.env.PATH, vim.env.HOME =
+    saved_bin, saved_cli, saved_path, saved_home
+end
+vim.env.T3_BIN = '/opt/override/t3'
+vim.env.T3CODE_CLI_PATH = '/from/t3code/t3'
+check(Pair.cli_path() == '/opt/override/t3', 'T3_BIN must win over T3CODE_CLI_PATH')
+vim.env.T3_BIN = nil
+check(Pair.cli_path() == '/from/t3code/t3', 'T3CODE_CLI_PATH must be used when set')
+vim.env.T3CODE_CLI_PATH = nil
+vim.env.PATH = ''
+local fake_home = root .. '/fake-home'
+vim.env.HOME = fake_home
+vim.fn.mkdir(fake_home .. '/.t3/bin', 'p')
+local shim = io.open(fake_home .. '/.t3/bin/t3', 'w')
+assert(shim); shim:write('#!/bin/sh\n'); shim:close()
+check(Pair.cli_path() == fake_home .. '/.t3/bin/t3',
+  'fallback to ~/.t3/bin/t3 failed: ' .. tostring(Pair.cli_path()))
+os.remove(fake_home .. '/.t3/bin/t3')
+vim.fn.delete(fake_home, 'rf')
+check(Pair.cli_path() == 't3', 'bare t3 should remain the final fallback')
+restore_env()
+print('pair_specs: cli discovery ok')
+
 -- RFC 7636 Appendix B vector: the PKCE challenge must be SHA256 + base64url.
 check(
   Pair.pkce_challenge('dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk')
