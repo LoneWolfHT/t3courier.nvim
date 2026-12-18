@@ -127,9 +127,9 @@ function M.open(source_buf, mode)
             or vim.api.nvim_get_current_buf() ~= bufnr then
           return -- a write from another buffer/window must not send the draft
         end
-        local accepted = M.send(send_mode)
-        if vim.api.nvim_buf_is_valid(bufnr) then
-          vim.bo[bufnr].modified = not accepted
+        local result = M.send(send_mode)
+        if vim.api.nvim_buf_is_valid(bufnr) and result ~= nil then
+          vim.bo[bufnr].modified = (result ~= true)
         end
       end)
     end,
@@ -218,7 +218,8 @@ end
 
 function M.send(mode)
   if not M.is_open() then M.open(nil, mode) end
-  if sending or not send_handler then return false end
+  if sending then return end -- in-flight: leave the draft's modified state alone
+  if not send_handler then return false end
   local prompt = M.prompt()
   if vim.trim(prompt) == '' then return false end
   local reply_to = state and state.reply_to or nil
@@ -243,8 +244,12 @@ function M.send(mode)
     vim.bo[bufnr].modified = false
   end
   sending = true
-  local done = function()
-    if generation == send_generation then sending = false end
+  local done = function(sent_ok)
+    if generation ~= send_generation then return end
+    sending = false
+    if sent_ok == false and bufnr and vim.api.nvim_buf_is_valid(bufnr) then
+      vim.bo[bufnr].modified = was_modified
+    end
   end
   local ok, err = pcall(send_handler, mode or 'auto', prompt, refs, root, done, reply_to, bufnr)
   if not ok then

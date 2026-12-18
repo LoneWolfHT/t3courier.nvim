@@ -444,6 +444,24 @@ vim.api.nvim_buf_set_lines(Composer.state().bufnr, 0, -1, false, { 'direct send'
 Composer.send('write')
 check(not Composer.is_open(), 'direct send did not close the composer')
 check(vim.fn.tabpagenr('$') == tabs_before, 'direct send left the composer tab open')
+
+-- Async failure restores the draft; :w during an in-flight send leaves it clean.
+local pending_done
+Composer.set_send_handler(function(_, _, _, _, done)
+  pending_done = done
+end)
+Composer.open(nil, 'write')
+local async_buf = Composer.state().bufnr
+vim.api.nvim_buf_set_lines(async_buf, 0, -1, false, { 'async failure' })
+Composer.send('write')
+check(pending_done ~= nil, 'send handler did not receive a completion callback')
+vim.cmd 'w'
+vim.wait(100, function() return false end)
+check(vim.bo[async_buf].modified == false, ':w during an in-flight send dirtied the draft')
+pending_done(false)
+check(Composer.is_open() and vim.bo[async_buf].modified == true,
+  'async send failure did not restore the unsent draft')
+Composer.close(nil, true)
 print('unit_specs: composer save-to-send ok')
 
 print('unit_specs: PASS')
