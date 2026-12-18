@@ -11,6 +11,22 @@ local config = {
 }
 local next_id = 1
 local streams = {}
+local handled = {} -- stream name -> handler -> recent event ids
+local stopped = false
+local credential_generation = 0
+
+function M.stopped()
+  return stopped
+end
+
+function M.credential_generation()
+  return credential_generation
+end
+
+local function invalidate_lead()
+  local ok, Lead = pcall(require, 't3courier.lead')
+  if ok then pcall(Lead.invalidate) end
+end
 local auth_file = nil
 
 -- T3 Code's stateless transport requires this metadata on every request, not
@@ -49,6 +65,8 @@ end
 
 function M.setup(opts)
   opts = opts or {}
+  stopped = false
+  credential_generation = credential_generation + 1
   -- The credentials file is the primary source; opts/env remain explicit
   -- overrides for tests and advanced setups. There is no .env file.
   local creds = Credentials.read()
@@ -82,6 +100,10 @@ end
 -- Called by the pairing flow after it writes the credential file, so the
 -- running Neovim can use the new token without a restart.
 function M.set_credentials(creds)
+  M.stop() -- close old-event streams and clear dedupe before new credentials
+  stopped = false
+  credential_generation = credential_generation + 1
+  invalidate_lead()
   config.url = creds.url or config.url or DEFAULT_URL
   config.token = creds.token
   config.access = creds.access
@@ -91,6 +113,9 @@ function M.set_credentials(creds)
 end
 
 function M.clear_credentials()
+  M.stop()
+  credential_generation = credential_generation + 1
+  invalidate_lead()
   config.token = nil
   config.access = nil
   config.expires_at = nil
@@ -143,6 +168,28 @@ end
 local function contains(parent, child)
   parent, child = normalize_root(parent), normalize_root(child)
   return child == parent or child:sub(1, #parent + 1) == parent .. '/'
+end
+
+-- Look up an already-registered project without creating or tracking anything.
+-- Safe to call from passive UI paths such as the composer model label.
+function M.find_project(root, cb)
+  M.environment_id(function(env)
+    local args = {}
+    if env then args.environmentId = env end
+    M.tool('t3_project_list', args, function(res, err)
+      if err then cb(nil, err) return end
+      for _, project in ipairs(res and res.projects or {}) do
+        local workspace = project.workspaceRoot or project.workspace_root
+        if workspace and contains(workspace, root) then cb(project.id) return end
+        for _, folder in ipairs(project.trackedFolders or {}) do
+          if folder.path and normalize_root(folder.path) == normalize_root(root) then
+            cb(project.id) return
+          end
+        end
+      end
+      cb(nil)
+    end)
+  end)
 end
 
 -- Find the T3 project that owns this checkout. A directory inside an existing
@@ -343,7 +390,7 @@ function M.http_post(url, body, content_type, cb)
   end))
 end
 
-local function handle_notification(name, message, on_event, stream)
+local function handle_notification(name, message, handlers, stream)
   local method = message.method or ''
   local params = message.params or {}
   if method == 'notifications/events/active' then
@@ -352,12 +399,31 @@ local function handle_notification(name, message, on_event, stream)
       Notify.error('T3 event cursor fell behind; some thread events were missed')
     end
     if params.cursor then State.set_cursor(name, params.cursor) end
+    if M._on_active then pcall(M._on_active) end
   elseif method == 'notifications/events/event' then
     if params.data then
-      local ok, err = pcall(on_event, params.data, params)
-      if not ok then
-        Notify.error('T3 event handler failed: ' .. tostring(err))
-        return 'handler_failed' -- caller reconnects without advancing the cursor
+      -- Each handler gets its own dedupe set: a throwing handler reconnects the
+      -- stream, but replay must not re-run handlers that already succeeded.
+      handled[name] = handled[name] or {}
+      local event_id = params.eventId or params.cursor or message.id
+      for _, handler in ipairs(handlers) do
+        local seen = handled[name][handler] or {}
+        handled[name][handler] = seen
+        if not (event_id and seen[event_id]) then
+          local ok, err = pcall(handler, params.data, params)
+          if not ok then
+            Notify.error('T3 event handler failed: ' .. tostring(err))
+            return 'handler_failed' -- caller reconnects from this cursor
+          end
+          -- Settle handlers do async reads before persisting state; leaving
+          -- those events unmarked lets a reconnect retry a transient failure.
+          if event_id and name ~= 'thread.run_settled' then
+            seen[event_id] = true
+            local count = 0
+            for _ in pairs(seen) do count = count + 1 end
+            if count > 500 then for key in pairs(seen) do seen[key] = nil end end
+          end
+        end
       end
     end
     if stream then stream.healthy = true end
@@ -370,8 +436,15 @@ local function handle_notification(name, message, on_event, stream)
 end
 
 function M.subscribe(name, on_event)
-  if streams[name] then return streams[name] end
-  local stream = { generation = 0, stopped = false }
+  local stream = streams[name]
+  if stream then
+    for _, handler in ipairs(stream.handlers) do
+      if handler == on_event then return stream end
+    end
+    stream.handlers[#stream.handlers + 1] = on_event
+    return stream
+  end
+  stream = { generation = 0, stopped = false, handlers = { on_event } }
   streams[name] = stream
 
   local start
@@ -397,7 +470,7 @@ function M.subscribe(name, on_event)
     local function dispatch(message)
       if generation ~= stream.generation or stream.stopped then return end
       if type(message) ~= 'table' then return end
-      local ok, result = pcall(handle_notification, name, message, on_event, stream)
+      local ok, result = pcall(handle_notification, name, message, stream.handlers, stream)
       if ok and result == 'handler_failed' then
         -- Do not advance the cursor past a failed event: reconnect from it.
         stream.failures = (stream.failures or 0) + 1
@@ -456,6 +529,7 @@ function M.subscribe(name, on_event)
 end
 
 function M.stop()
+  stopped = true
   for _, stream in pairs(streams) do
     stream.stopped = true
     if stream.handle and stream.handle.kill then pcall(stream.handle.kill, stream.handle) end
@@ -465,6 +539,7 @@ function M.stop()
     end
   end
   streams = {}
+  handled = {}
   remove_auth_file()
 end
 

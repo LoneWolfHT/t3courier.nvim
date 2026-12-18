@@ -6,9 +6,33 @@ local M = {}
 local ns = vim.api.nvim_create_namespace('t3courier_refs')
 local state = nil
 local send_handler = nil
+local model_hook = nil
+local model_label = ''
+local model_generation = 0
 local sending = false
 
 function M.set_send_handler(fn) send_handler = fn end
+function M.set_model_hook(fn) model_hook = fn end
+
+local function winbar()
+  return ' [T3] cw write · cr readonly · cc discard'
+    .. (model_label ~= '' and (' · model: ' .. model_label) or '') .. ' '
+end
+
+function M.set_model_info(label)
+  model_label = label or ''
+  if M.is_open() then vim.wo[state.win].winbar = winbar() end
+end
+
+local function fetch_model(root)
+  if not model_hook then return end
+  model_generation = model_generation + 1
+  local generation = model_generation
+  model_label = ''
+  model_hook(root, function(label)
+    if generation == model_generation then M.set_model_info(label) end
+  end)
+end
 function M.is_open()
   return state ~= nil
     and vim.api.nvim_buf_is_valid(state.bufnr)
@@ -65,10 +89,12 @@ function M.open(source_buf)
   vim.bo[bufnr].bufhidden = 'hide'
   vim.bo[bufnr].swapfile = false
   vim.bo[bufnr].filetype = 'markdown'
-  vim.wo[right].winbar = ' [T3] cw write · cr readonly · cc discard '
+  model_label = ''
+  vim.wo[right].winbar = winbar()
   vim.wo[right].spell = false
 
   state = { bufnr = bufnr, win = right, tab = tab, source_buf = source_buf, root = root, refs = {} }
+  fetch_model(root)
   vim.api.nvim_create_autocmd('BufWipeout', {
     buffer = bufnr,
     once = true,
