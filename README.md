@@ -84,9 +84,11 @@ Paste this into a T3 Code thread to pair Neovim.
 | `<leader>co` | open the composer in insert mode |
 | `<leader>cc` | discard the draft and close its tab |
 | `<leader>cw` | send a write task |
+| `:T3CourierLead` | create or show this project's lead thread |
 | `<leader>cr` | send a readonly task |
 | `<leader>tt` | pick one of this plugin's threads in this project (needs telescope) |
 | `<leader>ta` | open the newest answer in this project |
+| `<leader>tm` | reply in the newest thread |
 | `<leader>tr` | bring back the newest finished write task in this project |
 | `<leader>tx` | cancel a merge that is still waiting for the agent |
 
@@ -107,7 +109,7 @@ In the answer window, `<Esc>` (or `q`) closes it. `<CR>` on a `path:Lx` referenc
 | Command | Action |
 | --- | --- |
 | `:T3CourierPair` | pair with a one-time code |
-| `:T3CourierStatus` | show expiry and credential path |
+| `:T3CourierStatus` | show expiry, credential path, and this project's lead thread |
 | `:T3CourierUnpair` | revoke the session and delete the credential |
 | `:T3CourierStop` | stop notifications and automatic review updates |
 
@@ -119,7 +121,7 @@ The composer opens in normal mode via `<leader>co` and is put into insert mode f
 
 With blink.cmp, completion offers `@buffer` / `@last` (source file), `@lastline` (source file at the cursor line), and paths of open project files. Typed by hand, `@this` behaves like `@lastline`; `@diagnostics` sends only the source file path; any other `@path` is sent as written. A reference ends at the next space, so write `@this .` rather than `@this.`. A lone `@` followed by a space stays as `@`; `@foo` becomes `foo`.
 
-Sending saves modified, modifiable, non-readonly buffers under the composer's root before calling T3; a failed send leaves those files saved. An empty draft opens the composer and sends nothing. Every send starts a new thread; to continue one, use T3 Code.
+Sending saves modified, modifiable, non-readonly buffers under the composer's root before calling T3; a failed send leaves those files saved. An empty draft opens the composer and sends nothing. Write tasks start a new thread; read-only tasks go to the project's lead thread. Press `<leader>tm` to reply in the newest thread.
 
 ## Review and merge
 
@@ -154,8 +156,8 @@ Notifications do not steal focus. A `finished` message means no worktree files w
 
 ## How tasks work
 
-- **`write`** asks T3 for an isolated git worktree. Before launch, the plugin builds a patch of every local change — staged, unstaged, and untracked — and applies it to that worktree, so the agent starts from the current state of your project. When it finishes, `<leader>tr` brings the changes back for review.
-- **`readonly`** runs with no worktree and cannot edit files. Its result is a conversation only; there is no review step.
+- **`write`** asks T3 for an isolated git worktree. Before launch, the plugin makes a snapshot commit of every local change — staged, unstaged, and untracked — and passes it as the worktree base, so the agent starts from the current state of your project. When it finishes, `<leader>tr` brings the changes back for review.
+- **`readonly`** runs as a message in the project's lead thread, with no worktree. Its result is a conversation only; there is no review step. Read-only is an instruction to the lead, not an enforced sandbox: the lead runs in your checkout with full access so it can run readonly commands without approval prompts, and it can edit files if it ignores the instruction. Those edits can be picked up by later write tasks. Use `:T3CourierLead` to see the project's lead thread.
 
 Press `<leader>cw` / `<leader>cr` to send.
 
@@ -173,7 +175,7 @@ T3 Code organizes work into projects. When you send a task, the plugin looks for
 - **Agent setup reports `T3 CLI not found`** — the script reads `T3CODE_CLI_PATH` and `~/.t3/bin/t3` automatically; if the CLI is elsewhere, set `T3_BIN` to its full path or pair from Neovim with a code from T3 Code's UI/settings.
 - **`<leader>tt` reports `telescope.nvim is required`** — install telescope.nvim; **no `@` completion** — install blink.cmp.
 - **`No T3 threads started from this project` / `No finished worktree thread to merge`** — use a real file in the project you sent from; see [Review and merge](#review-and-merge) for other causes.
-- **`another Neovim instance (pid N) is using t3courier state`** — two Neovim instances share one state file; use one at a time.
+- **`another Neovim instance (pid N) owns this t3courier state`** — concurrent instances are not supported. The second instance refuses to send tasks or change state instead of overwriting the first one's state. Close the other Neovim, or run with a separate `XDG_STATE_HOME`, then restart.
 - **`T3 event cursor fell behind`** — events were lost; recover in T3 Code or send the task again.
 
 ## Credentials
