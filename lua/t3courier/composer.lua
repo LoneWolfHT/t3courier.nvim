@@ -71,7 +71,11 @@ local function close_tab(tab, source_tab)
   end
 end
 
+local history_generation = 0
+
 local function load_history(id, win, bufnr)
+  history_generation = history_generation + 1
+  local generation = history_generation
   local thread_id = id
   local comp = State.readonly(id)
   if comp then thread_id = comp.thread_id end
@@ -98,6 +102,7 @@ local function load_history(id, win, bufnr)
       if #lines == 0 then lines = { 'No messages yet.' } end
     end
     vim.schedule(function()
+      if generation ~= history_generation then return end -- newer retarget won
       if not vim.api.nvim_win_is_valid(win) or not vim.api.nvim_buf_is_valid(bufnr) then return end
       vim.bo[bufnr].modifiable = true
       vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
@@ -109,25 +114,27 @@ end
 
 local function ensure_history_pane(id)
   if not state then return end
-  if state.history_win and vim.api.nvim_win_is_valid(state.history_win) then
-    load_history(id, state.history_win, vim.api.nvim_win_get_buf(state.history_win))
+  if state.history_win and vim.api.nvim_win_is_valid(state.history_win)
+      and state.history_buf and vim.api.nvim_buf_is_valid(state.history_buf) then
+    load_history(id, state.history_win, state.history_buf)
     return
   end
   local composer_win = state.win
   vim.api.nvim_set_current_win(composer_win)
-  local scratch = vim.api.nvim_create_buf(false, true)
-  vim.api.nvim_win_set_buf(composer_win, scratch) -- split must not inherit the draft
   local splitbelow = vim.o.splitbelow
   vim.o.splitbelow = false
   local ok, err = pcall(vim.cmd, 'split')
   vim.o.splitbelow = splitbelow
   if not ok then error(err) end
   local history_win = vim.api.nvim_get_current_win()
-  local history_buf = vim.api.nvim_win_get_buf(history_win)
+  -- The split temporarily shows the draft; give it its own buffer while the
+  -- composer window keeps the draft visible, so no E37/wipe can occur.
+  local history_buf = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_win_set_buf(history_win, history_buf)
   state.composer_win = vim.fn.win_getid(vim.fn.winnr 'j')
   state.win = state.composer_win
-  vim.api.nvim_win_set_buf(state.win, state.bufnr)
   state.history_win = history_win
+  state.history_buf = history_buf
   local usable = vim.o.lines - vim.o.cmdheight
     - ((vim.o.laststatus == 2 or vim.o.laststatus == 3) and 1 or 0)
     - (vim.o.showtabline > 0 and 1 or 0)
@@ -216,7 +223,7 @@ function M.open(source_buf, mode, reply_to)
 
   state = { bufnr = bufnr, win = composer_win, history_win = history_win,
     tab = tab, source_tab = source_tab, source_buf = source_buf, root = root,
-    refs = {}, mode = mode, reply_to = reply_to }
+    refs = {}, mode = mode, reply_to = reply_to, history_buf = history_buf }
   if history_buf then load_history(reply_to, history_win, history_buf) end
   vim.api.nvim_create_autocmd('BufWriteCmd', {
     buffer = bufnr,

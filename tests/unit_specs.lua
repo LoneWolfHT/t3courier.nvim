@@ -506,6 +506,20 @@ check(history_after:find('history two', 1, true),
 check(vim.bo[draft_buf].buftype == 'acwrite'
   and table.concat(vim.api.nvim_buf_get_lines(draft_buf, 0, -1, false), '\n') == 'retarget draft',
   'retargeting corrupted the draft buffer')
+
+-- Creating the history pane for an already-open, modified draft must not error.
+Composer.close(nil, true)
+Composer.open(nil, 'write')
+local fresh_draft = Composer.state().bufnr
+vim.api.nvim_buf_set_lines(fresh_draft, 0, -1, false, { 'draft before history' })
+history_text = 'history fresh'
+local reply_ok = pcall(Composer.reply, 'fresh-thread')
+check(reply_ok, 'creating history for an open modified draft failed')
+check(vim.bo[fresh_draft].buftype == 'acwrite'
+  and table.concat(vim.api.nvim_buf_get_lines(fresh_draft, 0, -1, false), '\n') == 'draft before history',
+  'creating history corrupted the open draft')
+check(#vim.api.nvim_tabpage_list_wins(vim.api.nvim_get_current_tabpage()) == 3,
+  'creating history did not produce three panes')
 vim.o.splitbelow = saved_splitbelow
 MCP.tool = saved_tool2
 Composer.close(nil, true)
