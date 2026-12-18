@@ -2,8 +2,8 @@ local M = {}
 
 local sticky = { input = true, report = true, overlap = true, error = true }
 local hints = {
-  input = '<leader>ta', report = '<leader>ta',
-  overlap = '<leader>tr', review = ']c', changes = '<leader>ta',
+  input = '<leader>ca', report = '<leader>ca',
+  overlap = '<leader>cR', review = ']c', changes = '<leader>ca',
 }
 local pending = {}
 local timer = nil

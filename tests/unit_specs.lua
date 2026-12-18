@@ -309,7 +309,7 @@ check(wait_for(function() return #captured > 0 end, 2000), 'notification was not
 vim.notify = original_notify
 local input_msg
 for _, entry in ipairs(captured) do
-  if entry.msg:find('<leader>ta', 1, true) then input_msg = entry.msg end
+  if entry.msg:find('<leader>ca', 1, true) then input_msg = entry.msg end
 end
 check(input_msg and input_msg:find('(+1 more)', 1, true),
   'input messages were not coalesced: ' .. vim.inspect(captured))

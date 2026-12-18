@@ -33,9 +33,9 @@ Requires Neovim 0.12+ and T3 Code 0.1.15+ (tested with 0.1.16).
 2. Open a file and press `<leader>co`. The composer opens in insert mode; type your instruction and press `<Esc>`.
 3. Move back to your file and press `<leader>cv` on a selection or `<leader>cl` on a line to attach a reference.
 4. Press `<leader>cr` for a question or `<leader>cw` for code changes.
-5. When the task finishes, `<leader>ta` shows the answer. Press `<leader>tr` to bring a write task's changes back.
+5. When the task finishes, `<leader>ca` shows the answer. Press `<leader>cR` to bring a write task's changes back.
 
-**Review/merge quick path:** switch to a real file in the project you sent from → `<leader>ta` (press `<Esc>` to close) → `<leader>tr` → `]c`/`[c` → `ao`/`at`/`ac` → `:wa` → quit. Details: [Review and merge](#review-and-merge).
+**Review/merge quick path:** switch to a real file in the project you sent from → `<leader>ca` (press `<Esc>` to close) → `<leader>cR` → `]c`/`[c` → `ao`/`at`/`ac` → `:wa` → quit. Details: [Review and merge](#review-and-merge).
 
 ## Setup
 
@@ -75,7 +75,7 @@ Paste this into a T3 Code thread to pair Neovim.
 
 ## Keymaps and commands
 
-`<leader>ta`, `<leader>tt`, and `<leader>tr` use the current buffer's project root, or cwd for unnamed buffers — switch to a real file in the project you sent from before using them.
+`<leader>ca`, `<leader>ct`, and `<leader>cR` use the current buffer's project root, or cwd for unnamed buffers — switch to a real file in the project you sent from before using them.
 
 | Key | Action |
 | --- | --- |
@@ -86,11 +86,11 @@ Paste this into a T3 Code thread to pair Neovim.
 | `<leader>cw` | send a write task |
 | `:T3CourierLead` | create or show this project's lead thread |
 | `<leader>cr` | send a readonly task |
-| `<leader>tt` | pick one of this plugin's threads in this project (needs telescope) |
-| `<leader>ta` | open the newest answer in this project |
-| `<leader>tm` | reply in the newest thread |
-| `<leader>tr` | bring back the newest finished write task in this project |
-| `<leader>tx` | cancel a merge that is still waiting for the agent |
+| `<leader>ct` | pick one of this plugin's threads in this project (needs telescope) |
+| `<leader>ca` | open the newest answer in this project |
+| `<leader>cm` | reply in the newest thread |
+| `<leader>cR` | bring back the newest finished write task in this project |
+| `<leader>cx` | cancel a merge that is still waiting for the agent |
 
 In the answer window, `<Esc>` (or `q`) closes it. `<CR>` on a `path:Lx` reference opens a preview.
 
@@ -104,7 +104,7 @@ In the answer window, `<Esc>` (or `q`) closes it. `<CR>` on a `path:Lx` referenc
 | `ap` | pause the merge, keeping accepted changes |
 | `co` / `ct` / `ce` | add a CUSTOM section from OURS / THEIRS / empty |
 
-`]c`/`[c` cycle through every block in every file with changes, including files T3 changed that you never opened — those are loaded as hidden buffers and will be shown when you navigate to them. The accept/seed keys act on the block under the cursor; `aa` accepts OURS for every block and finishes the merge, while `ap` keeps what you already accepted, drops the remaining blocks, writes the files, and leaves the task pending review so a later `<leader>tr` resumes the remaining changes. Bare `a` and `c` wait for `timeoutlen`; `i`, `o`, and `O` work normally. Marker lines are restored automatically if edited. `:w` fails while any block is unresolved.
+`]c`/`[c` cycle through every block in every file with changes, including files T3 changed that you never opened — those are loaded as hidden buffers and will be shown when you navigate to them. The accept/seed keys act on the block under the cursor; `aa` accepts OURS for every block and finishes the merge, while `ap` keeps what you already accepted, drops the remaining blocks, writes the files, and leaves the task pending review so a later `<leader>cR` resumes the remaining changes. Bare `a` and `c` wait for `timeoutlen`; `i`, `o`, and `O` work normally. Marker lines are restored automatically if edited. `:w` fails while any block is unresolved.
 
 | Command | Action |
 | --- | --- |
@@ -121,13 +121,13 @@ The composer opens in normal mode via `<leader>co` and is put into insert mode f
 
 With blink.cmp, completion offers `@buffer` / `@last` (source file), `@lastline` (source file at the cursor line), and paths of open project files. Typed by hand, `@this` behaves like `@lastline`; `@diagnostics` sends only the source file path; any other `@path` is sent as written. A reference ends at the next space, so write `@this .` rather than `@this.`. A lone `@` followed by a space stays as `@`; `@foo` becomes `foo`.
 
-Sending saves modified, modifiable, non-readonly buffers under the composer's root before calling T3; a failed send leaves those files saved. An empty draft opens the composer and sends nothing. Write tasks start a new thread; read-only tasks go to the project's lead thread. Press `<leader>tm` to reply in the newest thread.
+Sending saves modified, modifiable, non-readonly buffers under the composer's root before calling T3; a failed send leaves those files saved. An empty draft opens the composer and sends nothing. Write tasks start a new thread; read-only tasks go to the project's lead thread. Press `<leader>cm` to reply in the newest thread.
 
 ## Review and merge
 
-`<leader>tr` picks the newest launched write task in this project whose status is `done`, that has not been merged, and that has a worktree. Otherwise it reports `No finished worktree thread to merge`. It saves modified project buffers, locks the affected buffers, then:
+`<leader>cR` picks the newest launched write task in this project whose status is `done`, that has not been merged, and that has a worktree. Otherwise it reports `No finished worktree thread to merge`. It saves modified project buffers, locks the affected buffers, then:
 
-- Files you also changed go back to the agent to reapply. Pressing `<leader>tr` again reports `A merge is already in progress`; blocks appear when the agent finishes. Answer questions in T3 Code or cancel with `<leader>tx`.
+- Files you also changed go back to the agent to reapply. Pressing `<leader>cR` again reports `A merge is already in progress`; blocks appear when the agent finishes. Answer questions in T3 Code or cancel with `<leader>cx`.
 - New files are written into your checkout before you see any blocks; delete them yourself if you do not want them.
 - If the agent deleted a file, the whole file is one block: `ao` keeps your copy, `at` deletes it.
 - Other changed files appear as `<<<<<<< OURS <id>` / `======= <id>` / `>>>>>>> THEIRS <id>`. Every line of one block has the same id; do not edit marker lines.
@@ -141,7 +141,7 @@ Notifications do not steal focus. A `finished` message means no worktree files w
 - Neovim 0.12+; T3 Code 0.1.15+ (tested with 0.1.16).
 - `curl` for T3 calls; `git` for write tasks and merging. The merge path assumes git; `.hg` checkouts are unsupported for write tasks.
 - `t3` on `PATH` when pairing from Neovim. The agent-assisted flow also reads `T3CODE_CLI_PATH`, falls back to `~/.t3/bin/t3`, or accepts `T3_BIN`; see the prompt in [Pairing](#pairing).
-- Optional: [telescope.nvim](https://github.com/nvim-telescope/telescope.nvim) is needed for `<leader>tt`; pressing it without telescope reports `telescope.nvim is required for <leader>tt`. [blink.cmp](https://github.com/saghen/blink.cmp) provides `@` completion. Stock Neovim shows notification text in `:messages`.
+- Optional: [telescope.nvim](https://github.com/nvim-telescope/telescope.nvim) is needed for `<leader>ct`; pressing it without telescope reports `telescope.nvim is required for <leader>ct`. [blink.cmp](https://github.com/saghen/blink.cmp) provides `@` completion. Stock Neovim shows notification text in `:messages`.
 
 ## Terms
 
@@ -152,16 +152,16 @@ Notifications do not steal focus. A `finished` message means no worktree files w
 | Worktree | A separate git checkout T3 creates for a `write` task, so your main checkout stays usable. `readonly` uses no worktree. |
 | Send root | The project root fixed when the composer opens. It controls which files are saved and where thread state is stored. |
 | `done` / `settled` | `done` = completed successfully; write tasks with a worktree can be merged. `settled` = any other outcome and is never merged. A `readonly` task has no merge path even when `done`. |
-| Review block | An inline `OURS` / `THEIRS` / `CUSTOM` hunk inserted by `<leader>tr`. `OURS` is your version before the merge; `THEIRS` is the agent's version. |
+| Review block | An inline `OURS` / `THEIRS` / `CUSTOM` hunk inserted by `<leader>cR`. `OURS` is your version before the merge; `THEIRS` is the agent's version. |
 
 ## How tasks work
 
-- **`write`** asks T3 for an isolated git worktree. Before launch, the plugin makes a snapshot commit of every local change — staged, unstaged, and untracked — and passes it as the worktree base, so the agent starts from the current state of your project. When it finishes, `<leader>tr` brings the changes back for review.
+- **`write`** asks T3 for an isolated git worktree. Before launch, the plugin makes a snapshot commit of every local change — staged, unstaged, and untracked — and passes it as the worktree base, so the agent starts from the current state of your project. When it finishes, `<leader>cR` brings the changes back for review.
 - **`readonly`** runs as a message in the project's lead thread, with no worktree. Its result is a conversation only; there is no review step. Read-only is an instruction to the lead, not an enforced sandbox: the lead runs in your checkout with full access so it can run readonly commands without approval prompts, and it can edit files if it ignores the instruction. Those edits can be picked up by later write tasks. Use `:T3CourierLead` to see the project's lead thread.
 
 Press `<leader>cw` / `<leader>cr` to send.
 
-If you edit a file the agent also changes before merging, `<leader>tr` sends the file back to the agent to reapply your version and locks the affected buffers until the task finishes.
+If you edit a file the agent also changes before merging, `<leader>cR` sends the file back to the agent to reapply your version and locks the affected buffers until the task finishes.
 
 ## Projects
 
@@ -173,7 +173,7 @@ T3 Code organizes work into projects. When you send a task, the plugin looks for
 - **401 after pairing** — a `T3_MCP_TOKEN` or `token = ...` setting wins over the paired token; remove it and restart Neovim.
 - **Curl connection error** — T3 is not running or its URL is wrong; set `url` in `setup()` or start Neovim with `T3_MCP_URL` set, then restart.
 - **Agent setup reports `T3 CLI not found`** — the script reads `T3CODE_CLI_PATH` and `~/.t3/bin/t3` automatically; if the CLI is elsewhere, set `T3_BIN` to its full path or pair from Neovim with a code from T3 Code's UI/settings.
-- **`<leader>tt` reports `telescope.nvim is required`** — install telescope.nvim; **no `@` completion** — install blink.cmp.
+- **`<leader>ct` reports `telescope.nvim is required`** — install telescope.nvim; **no `@` completion** — install blink.cmp.
 - **`No T3 threads started from this project` / `No finished worktree thread to merge`** — use a real file in the project you sent from; see [Review and merge](#review-and-merge) for other causes.
 - **`another Neovim instance (pid N) owns this t3courier state`** — concurrent instances are not supported. The second instance refuses to send tasks or change state instead of overwriting the first one's state. Close the other Neovim, or run with a separate `XDG_STATE_HOME`, then restart.
 - **`T3 event cursor fell behind`** — events were lost; recover in T3 Code or send the task again.

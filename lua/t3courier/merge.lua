@@ -201,7 +201,7 @@ local function present_review(root, files)
       if ok then
         pcall(Review.setup)
         -- Only mark merged once every review block has been resolved, so an
-        -- interrupted review can be retried with <leader>tr.
+        -- interrupted review can be retried with <leader>cR.
         local buffers, seen = {}, {}
         for _, block in ipairs(blocks) do
           if not seen[block.bufnr] then
@@ -413,7 +413,7 @@ function M.start()
     current.status = 'done'
     State.patch_thread(current.id, root, { reconciling = State.UNSET, status = 'done' })
     unlock()
-    Notify.error('Rebase could not be sent — merge cancelled, try <leader>tr again')
+    Notify.error('Rebase could not be sent — merge cancelled, try <leader>cR again')
   end
 
   local function ask_reapply()
@@ -424,7 +424,7 @@ function M.start()
     Threads.send(current.id,
       'Your work was committed in the worktree. The user has since changed some of the same files; those current versions are now in your worktree. Please reapply your changes on top of them and resolve any overlap. Do not revert the user\'s changes.',
       { mode = 'auto', cb = function(ok) if not ok then recover() end end })
-    Notify.report('agent asked to reapply changes · <leader>ta')
+    Notify.report('agent asked to reapply changes · <leader>ca')
   end
 
   replace_card('checking for overlap')

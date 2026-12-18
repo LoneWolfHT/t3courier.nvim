@@ -293,7 +293,7 @@ local function resolve_input(key, attempts)
             if d.inputs[key] then d.inputs[key].failed_at = os.time() end
           end)
           input_resolving[key] = nil
-          Notify.input('A lead task needs input but its request could not be attributed yet · <leader>ta')
+          Notify.input('A lead task needs input but its request could not be attributed yet · <leader>ca')
         end
         return
       end
@@ -313,7 +313,7 @@ local function resolve_input(key, attempts)
               return -- keep the record for another reconciliation tick
             end
             State.patch_thread(id, comp.root, { status = 'input' })
-            Notify.input(('%s needs input · <leader>ta'):format(comp.title or 'Read-only task'))
+            Notify.input(('%s needs input · <leader>ca'):format(comp.title or 'Read-only task'))
             State.transaction(function(d) d.inputs[key] = nil end)
               input_resolving[key] = nil
             buffered[key] = nil
@@ -334,7 +334,7 @@ local function resolve_input(key, attempts)
           if record then record.failed_at = os.time() end
         end)
         input_resolving[key] = nil
-        Notify.input('A lead task needs input but its request could not be attributed yet · <leader>ta')
+        Notify.input('A lead task needs input but its request could not be attributed yet · <leader>ca')
       end
     end, function() input_resolving[key] = nil end))
   end)
@@ -361,7 +361,7 @@ function M.on_input(data)
   if not added then return end -- duplicate event
   buffered['input:' .. key] = { kind = 'needs_input', at = os.time() }
   prune_buffer()
-  Notify.input('lead thread needs input · <leader>ta')
+  Notify.input('lead thread needs input · <leader>ca')
   vim.defer_fn(function() resolve_input(key, 0) end, 100)
 end
 

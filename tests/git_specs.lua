@@ -150,7 +150,7 @@ vim.cmd 'normal at'
 check(vim.fn.filereadable(repo .. '/gone.txt') == 0, 'accepting THEIRS did not delete the file')
 print('git_specs: deletion review ok')
 
--- Retrying <leader>tr with unresolved blocks must refuse, not corrupt the buffer.
+-- Retrying <leader>cR with unresolved blocks must refuse, not corrupt the buffer.
 local retry_root = tmp .. '/retry-repo'
 local retry_wt = tmp .. '/retry-wt'
 vim.fn.mkdir(retry_root, 'p')

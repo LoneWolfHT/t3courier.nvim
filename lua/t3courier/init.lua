@@ -119,7 +119,7 @@ local function activate()
   map('n', '<leader>cc', function() Composer.close() end, 'discard draft and close composer')
   map('n', '<leader>cw', function() Composer.send 'write' end, 'send draft as a write task')
   map('n', '<leader>cr', function() Composer.send 'readonly' end, 'send draft as a readonly task')
-  map('n', '<leader>tm', function()
+  map('n', '<leader>cm', function()
     local root = Util.root() or vim.fn.getcwd()
     local newest
     for _, thread in pairs(State.threads(root)) do
@@ -133,15 +133,15 @@ local function activate()
   end, 'compose a reply in the newest thread')
 
   local Picker = optional('t3courier.picker')
-  if Picker then map('n', '<leader>tt', function() Picker.open() end, 'thread picker') end
+  if Picker then map('n', '<leader>ct', function() Picker.open() end, 'thread picker') end
   local Overlook = optional('t3courier.overlook')
   if Overlook then
-    map('n', '<leader>ta', function() Overlook.open() end, 'open the latest answer')
+    map('n', '<leader>ca', function() Overlook.open() end, 'open the latest answer')
   end
   local Merge = optional('t3courier.merge')
   if Merge then
-    map('n', '<leader>tr', function() Merge.start() end, 'merge / port back changes')
-    map('n', '<leader>tx', function() Merge.cancel() end, 'cancel an in-progress merge')
+    map('n', '<leader>cR', function() Merge.start() end, 'merge / port back changes')
+    map('n', '<leader>cx', function() Merge.cancel() end, 'cancel an in-progress merge')
   end
 
   pcall(function()

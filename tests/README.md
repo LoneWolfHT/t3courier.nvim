@@ -33,8 +33,8 @@ and events live. `pair_specs.lua` covers the credential store and the OAuth
 flow with `MCP.http_post` stubbed; `run.sh` isolates `XDG_DATA_HOME` for it.
 
 In Neovim: `<leader>co`/`<leader>cv`/`<leader>cl` to compose, `<leader>cw` or
-`<leader>cr` to send, then `<leader>tt`, `<leader>ta`, `<leader>tr` to inspect
-and merge, and `<leader>tx` to cancel an in-progress merge.
+`<leader>cr` to send, then `<leader>ct`, `<leader>ca`, `<leader>cR` to inspect
+and merge, and `<leader>cx` to cancel an in-progress merge.
 
 In a **second terminal**, drive the agent side by writing to the FIFO printed
 by the script (thread ids appear as `[tool] t3_thread_launch -> thr_0001`):

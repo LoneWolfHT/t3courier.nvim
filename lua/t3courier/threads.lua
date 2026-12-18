@@ -292,7 +292,7 @@ function M.on_input(data)
   local root = thread.root
   State.patch_thread(id, root, { status = 'input' })
   thread.status = 'input'
-  Notify.input(('%s is waiting for your input · <leader>ta'):format(thread.title))
+  Notify.input(('%s is waiting for your input · <leader>ca'):format(thread.title))
   local Highlights = safe_require('t3courier.highlights')
   if Highlights then pcall(Highlights.update, id, 'input', root) end
 end
@@ -555,7 +555,7 @@ function M.on_settled(data, params)
       if Highlights then pcall(Highlights.update, id, thread.status, root) end
 
       if changed then
-        Notify.changes(('%s finished — files changed · <leader>ta'):format(thread.title))
+        Notify.changes(('%s finished — files changed · <leader>ca'):format(thread.title))
       else
         Notify.done(('%s finished'):format(thread.title))
       end
@@ -563,7 +563,7 @@ function M.on_settled(data, params)
       for _, path in ipairs(thread.agent_files or {}) do
         if vim.tbl_contains(thread.user_files or {}, path) then overlap = true end
       end
-      if overlap then Notify.overlap('agent changes overlap your edits · <leader>tr') end
+      if overlap then Notify.overlap('agent changes overlap your edits · <leader>cR') end
 
       if handlers.on_settled then
         local ok, handler_err = pcall(handlers.on_settled, thread, res)

@@ -15,7 +15,7 @@ end
 function M.open()
   cache = {}
   local ok, pickers = pcall(require, 'telescope.pickers')
-  if not ok then Notify.error('telescope.nvim is required for <leader>tt') return end
+  if not ok then Notify.error('telescope.nvim is required for <leader>ct') return end
   local finders = require('telescope.finders')
   local conf = require('telescope.config').values
   local previewers = require('telescope.previewers')
