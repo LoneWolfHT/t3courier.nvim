@@ -201,6 +201,7 @@ function M.open(source_buf, mode, reply_to)
     vim.bo[history_buf].buftype = 'nofile'
     vim.bo[history_buf].bufhidden = 'wipe'
     vim.bo[history_buf].filetype = 'markdown'
+    vim.bo[history_buf].modifiable = false
     vim.wo[history_win].winbar = ' [T3] thread history '
     vim.wo[history_win].spell = false
   end
