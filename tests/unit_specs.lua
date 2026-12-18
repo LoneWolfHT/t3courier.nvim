@@ -342,4 +342,51 @@ check(sent[#sent].msg == '', 'clear did not replace the current notification')
 vim.notify = original_notify
 print('unit_specs: notify replace ids ok')
 
+-- Lead: readonly compositions go to one lead thread with queue mode, a stable
+-- marker, and the read-only instruction only on the first message.
+check(loadfile(root .. '/lua/t3courier/lead.lua'), 'lead.lua does not parse')
+local Lead = require('t3courier.lead')
+local MCP = require('t3courier.mcp')
+local saved_ensure, saved_model, saved_tool = MCP.ensure_project, MCP.default_model, MCP.tool
+local sends = {}
+MCP.ensure_project = function(_, cb) cb('fake-project') end
+MCP.default_model = function(cb) cb(nil) end
+MCP.tool = function(name, args, cb)
+  if name == 't3_thread_read' then cb({ messages = {} }) return end
+  if name == 't3_thread_send' then
+    sends[#sends + 1] = { args = args }
+    cb({ runId = 'run-lead-' .. #sends, delivery = 'started' })
+    return
+  end
+  cb(nil, 'unexpected tool ' .. name)
+end
+State.set_lead('fake-project', {
+  id = 'lead-1', link = 'link-1', project_id = 'fake-project',
+  status = 'ready', instructed = true, runtimeMode = 'full-access',
+})
+local comp
+Lead.send('/tmp', 'hello lead', {}, { cb = function(c) comp = c end })
+check(wait_for(function() return #sends == 1 end, 2000), 'lead send was not issued')
+check(sends[1].args.threadId == 'lead-1' and sends[1].args.mode == 'queue',
+  'readonly send must be queue mode on the lead: ' .. vim.inspect(sends[1].args))
+check(sends[1].args.message:find('t3courier-composition:', 1, true),
+  'readonly message missing composition marker')
+check(not sends[1].args.message:find('operating read-only', 1, true),
+  'read-only instruction repeated after first message')
+check(comp and comp.run_id == 'run-lead-1', 'readonly run id not bound')
+local stored = comp and State.readonly(comp.id)
+check(stored and stored.status == 'running', 'readonly composition not persisted')
+MCP.ensure_project, MCP.default_model, MCP.tool = saved_ensure, saved_model, saved_tool
+print('unit_specs: lead readonly send ok')
+
+-- Patch helpers must support explicit clears via State.UNSET.
+local clear_root = tmp .. '/patch-clear-project'
+State.set_thread('clear-thr', {
+  id = 'clear-thr', root = clear_root, status = 'running', settled_run = 'evt-x',
+}, clear_root)
+State.patch_thread('clear-thr', clear_root, { settled_run = State.UNSET })
+local cleared = State.thread('clear-thr', clear_root)
+check(cleared and cleared.settled_run == nil, 'State.UNSET did not clear a field')
+print('unit_specs: patch nil clearing ok')
+
 print('unit_specs: PASS')

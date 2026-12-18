@@ -98,6 +98,10 @@ if [ "$failed" -eq 0 ]; then
 fi
 
 if [ "$failed" -eq 0 ]; then
+  run_python_spec "$TESTS/concurrency_spec.py"
+fi
+
+if [ "$failed" -eq 0 ]; then
   run_python_spec "$TESTS/pair_cli_spec.py"
 fi
 

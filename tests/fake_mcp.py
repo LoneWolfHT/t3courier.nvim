@@ -87,7 +87,7 @@ TOOLS = [
             "properties": {
                 "threadId": {"type": "string"},
                 "message": {"type": "string"},
-                "mode": {"type": "string", "enum": ["auto", "write", "readonly"]},
+                "mode": {"type": "string", "enum": ["auto", "queue", "steer", "restart"]},
             },
             "required": ["threadId", "message"],
         },
@@ -218,6 +218,7 @@ class Hub:
                     "id": "msg_user",
                     "role": "user",
                     "text": record.get("message", ""),
+                    "runId": record.get("runId"),
                 }
             ]
             reply = self.replies.get(thread_id)
@@ -227,9 +228,15 @@ class Hub:
                         "id": "msg_assistant",
                         "role": "assistant",
                         "text": reply,
+                        "runId": record.get("runId"),
                     }
                 )
-            return {"threadId": thread_id, "messages": messages}
+            run = record.get("runId")
+            return {
+                "threadId": thread_id,
+                "messages": messages,
+                "recentRuns": [{"runId": run, "status": "completed"}] if run else [],
+            }
 
     def set_worktree(self, thread_id: str, path: str, branch=None) -> dict:
         entry = {
@@ -259,12 +266,15 @@ class Hub:
         message_id = self.next_id("msg")
         entry = {
             "messageId": message_id,
+            "runId": self.next_id("run"),
+            "delivery": "started",
             "threadId": args.get("threadId"),
             "message": args.get("message"),
             "mode": args.get("mode", "auto"),
         }
         with self.lock:
-            self.ensure_thread(str(args.get("threadId")))
+            thread = self.ensure_thread(str(args.get("threadId")))
+            thread["runId"] = entry["runId"]
             self.sent.append(entry)
         self.say("[tool] t3_thread_send %s -> %s" % (entry["threadId"], message_id))
         return entry
@@ -354,9 +364,11 @@ class Hub:
 
     # -- stdin commands -----------------------------------------------------
 
-    def cmd_settled(self, thread_id: str, outcome: str = "completed") -> dict:
+    def cmd_settled(self, thread_id: str, outcome: str = "completed", run_id=None) -> dict:
         with self.lock:
             record = self.ensure_thread(thread_id)
+            if run_id:
+                record["runId"] = run_id
             record["status"] = "done" if outcome == "completed" else "settled"
             record["outcome"] = outcome
             if thread_id not in self.replies:
@@ -366,6 +378,7 @@ class Hub:
             status = record["status"]
         data = {
             "threadId": thread_id,
+            "runId": record.get("runId"),
             "outcome": outcome,
             "status": status,
             "name": "thread.run_settled",
@@ -441,6 +454,12 @@ def stdin_loop(hub: Hub) -> None:
                         hub.say("[cmd] usage: settled <threadId> [outcome]")
                     else:
                         hub.cmd_settled(args[0], args[1] if len(args) > 1 else "completed")
+                elif cmd == "settledrun":
+                    if len(args) < 2:
+                        hub.say("[cmd] usage: settledrun <threadId> <runId> [outcome]")
+                    else:
+                        hub.cmd_settled(args[0], args[2] if len(args) > 2 else "completed",
+                                        run_id=args[1])
                 elif cmd == "input":
                     if not args:
                         hub.say("[cmd] usage: input <threadId>")

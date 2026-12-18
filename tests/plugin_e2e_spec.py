@@ -84,6 +84,7 @@ def write_mode_e2e():
                 % (values["url"], values["token"], str(ROOT))
             )
             env = dict(os.environ)
+            env["T3COURIER_E2E_REPO"] = str(repo)
             env.update(
                 T3COURIER_E2E_ROOT=str(work),
                 XDG_STATE_HOME=str(work / "state"), XDG_CACHE_HOME=str(work / "cache"),
@@ -94,7 +95,7 @@ def write_mode_e2e():
             lua = """
             local Threads = require('t3courier.threads')
             local State = require('t3courier.state')
-            local root = os.getenv('T3COURIER_E2E_ROOT')
+            local root = os.getenv('T3COURIER_E2E_REPO') or os.getenv('T3COURIER_E2E_ROOT')
             Threads.launch('write', 'synthetic write task', {}, root, function(id)
               local f = assert(io.open(root .. '/launched', 'w')); f:write(tostring(id)); f:close()
             end)
@@ -118,20 +119,20 @@ def write_mode_e2e():
             deadline = time.time() + 25
             tid = None
             while time.time() < deadline and tid is None:
-                if (work / "launched").exists():
-                    tid = (work / "launched").read_text().strip()
+                if (repo / "launched").exists():
+                    tid = (repo / "launched").read_text().strip()
                 elif nvim.poll() is not None:
                     break
                 time.sleep(0.05)
-            assert tid, "write thread was never launched"
+            assert tid, "write thread was never launched: %s" % nvim.stderr.read()
             server.stdin.write("reply %s synthetic write reply\n" % tid)
             server.stdin.write("settled %s completed\n" % tid)
             server.stdin.flush()
             out, err = nvim.communicate(timeout=45)
-            assert (work / "result").exists(), (
+            assert (repo / "result").exists(), (
                 "write thread never settled; stdout=%r stderr=%r" % (out, err)
             )
-            parts = (work / "result").read_text().split("|")
+            parts = (repo / "result").read_text().split("|")
             assert parts[1] == str(worktree), "worktree path missing: %r" % parts
             assert parts[2], "base commit was not captured"
             assert parts[3] == "done", "unexpected status: %r" % parts
@@ -279,6 +280,11 @@ def main():
             Threads.launch('readonly', 'synthetic e2e task', {}, root, function(id)
               local f = assert(io.open(root .. '/launched', 'w'))
               f:write(tostring(id)); f:close()
+              local comp = State.readonly(id)
+              local l = assert(io.open(root .. '/lead-id', 'w'))
+              l:write(tostring(comp and comp.thread_id)); l:close()
+              local r = assert(io.open(root .. '/lead-run', 'w'))
+              r:write(tostring(comp and comp.run_id)); r:close()
             end)
             local done
             vim.wait(25000, function()
@@ -314,8 +320,14 @@ def main():
                     break
                 time.sleep(0.05)
             assert tid, "thread was never launched (nvim stderr: %s)" % nvim.stderr.read()
-            server.stdin.write("reply %s synthetic agent reply\n" % tid)
-            server.stdin.write("settled %s completed\n" % tid)
+            deadline = time.time() + 10
+            while time.time() < deadline and not (work / "lead-run").exists():
+                time.sleep(0.05)
+            assert (work / "lead-run").exists(), "readonly task had no lead run id"
+            lead_id = (work / "lead-id").read_text().strip()
+            run_id = (work / "lead-run").read_text().strip()
+            server.stdin.write("reply %s synthetic agent reply\n" % lead_id)
+            server.stdin.write("settledrun %s %s completed\n" % (lead_id, run_id))
             server.stdin.flush()
 
             out, err = nvim.communicate(timeout=45)
