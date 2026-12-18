@@ -465,9 +465,10 @@ Composer.close(nil, true)
 
 -- Reply drafts show recent thread history above the composer.
 local saved_tool2 = MCP.tool
+local history_text = 'history line'
 MCP.tool = function(name, _, cb)
   if name == 't3_thread_read' then
-    cb({ items = { { type = 'user_message', text = 'history line' } } })
+    cb({ items = { { type = 'user_message', text = history_text } } })
   else
     cb(nil, 'unexpected tool ' .. name)
   end
@@ -487,6 +488,24 @@ check(vim.fn.win_screenpos(hist_win)[1] < vim.fn.win_screenpos(Composer.state().
   'history pane is not above the composer')
 check(vim.wo[hist_win].winbar:find('thread history', 1, true) ~= nil,
   'history window has no winbar')
+
+-- Retargeting an open composer must preserve the draft and reload history.
+local draft_buf = Composer.state().bufnr
+vim.api.nvim_buf_set_lines(draft_buf, 0, -1, false, { 'retarget draft' })
+history_text = 'history two'
+Composer.reply('reply-thread-2')
+local history_after = ''
+vim.wait(300, function()
+  if vim.api.nvim_win_is_valid(hist_win) then
+    history_after = table.concat(vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(hist_win), 0, -1, false), '\n')
+  end
+  return history_after:find('history two', 1, true) ~= nil
+end)
+check(history_after:find('history two', 1, true),
+  'retargeted composer did not reload history: ' .. history_after)
+check(vim.bo[draft_buf].buftype == 'acwrite'
+  and table.concat(vim.api.nvim_buf_get_lines(draft_buf, 0, -1, false), '\n') == 'retarget draft',
+  'retargeting corrupted the draft buffer')
 vim.o.splitbelow = saved_splitbelow
 MCP.tool = saved_tool2
 Composer.close(nil, true)

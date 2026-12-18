@@ -57,11 +57,17 @@ local function close_tab(tab, source_tab)
   if not vim.api.nvim_tabpage_is_valid(tab) then return end
   local current = vim.api.nvim_get_current_tabpage()
   if current ~= tab then vim.api.nvim_set_current_tabpage(tab) end
-  pcall(vim.cmd, 'tabclose')
-  if source_tab and vim.api.nvim_tabpage_is_valid(source_tab) then
-    vim.api.nvim_set_current_tabpage(source_tab)
-  elseif current ~= tab and vim.api.nvim_tabpage_is_valid(current) then
+  local ok = pcall(vim.cmd, 'tabclose')
+  if not ok then
+    if current ~= tab and vim.api.nvim_tabpage_is_valid(current) then
+      vim.api.nvim_set_current_tabpage(current)
+    end
+    return
+  end
+  if current ~= tab and vim.api.nvim_tabpage_is_valid(current) then
     vim.api.nvim_set_current_tabpage(current)
+  elseif source_tab and vim.api.nvim_tabpage_is_valid(source_tab) then
+    vim.api.nvim_set_current_tabpage(source_tab)
   end
 end
 
@@ -102,17 +108,25 @@ local function load_history(id, win, bufnr)
 end
 
 local function ensure_history_pane(id)
-  if not state or state.history_win then return end
+  if not state then return end
+  if state.history_win and vim.api.nvim_win_is_valid(state.history_win) then
+    load_history(id, state.history_win, vim.api.nvim_win_get_buf(state.history_win))
+    return
+  end
   local composer_win = state.win
   vim.api.nvim_set_current_win(composer_win)
+  local scratch = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_win_set_buf(composer_win, scratch) -- split must not inherit the draft
   local splitbelow = vim.o.splitbelow
   vim.o.splitbelow = false
-  vim.cmd 'split'
+  local ok, err = pcall(vim.cmd, 'split')
   vim.o.splitbelow = splitbelow
+  if not ok then error(err) end
   local history_win = vim.api.nvim_get_current_win()
   local history_buf = vim.api.nvim_win_get_buf(history_win)
   state.composer_win = vim.fn.win_getid(vim.fn.winnr 'j')
   state.win = state.composer_win
+  vim.api.nvim_win_set_buf(state.win, state.bufnr)
   state.history_win = history_win
   local usable = vim.o.lines - vim.o.cmdheight
     - ((vim.o.laststatus == 2 or vim.o.laststatus == 3) and 1 or 0)
@@ -167,8 +181,9 @@ function M.open(source_buf, mode, reply_to)
     vim.api.nvim_win_set_buf(right, vim.api.nvim_create_buf(false, true))
     local splitbelow = vim.o.splitbelow
     vim.o.splitbelow = false -- history must be above the composer regardless of user setting
-    vim.cmd 'split'
+    local split_ok, split_err = pcall(vim.cmd, 'split')
     vim.o.splitbelow = splitbelow
+    if not split_ok then error(split_err) end
     history_win = vim.api.nvim_get_current_win()
     history_buf = vim.api.nvim_win_get_buf(history_win)
     composer_win = vim.fn.win_getid(vim.fn.winnr 'j')
