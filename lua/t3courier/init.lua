@@ -135,6 +135,7 @@ local function activate()
     end
     if not newest then Notify.report('No thread to reply to') return end
     Composer.reply(newest.id)
+    vim.cmd 'startinsert'
   end, 'compose a reply in the newest thread')
 
   local Picker = optional('t3courier.picker')

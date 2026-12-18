@@ -462,6 +462,26 @@ pending_done(false)
 check(Composer.is_open() and vim.bo[async_buf].modified == true,
   'async send failure did not restore the unsent draft')
 Composer.close(nil, true)
+
+-- Reply drafts show recent thread history above the composer.
+local saved_tool2 = MCP.tool
+MCP.tool = function(name, _, cb)
+  if name == 't3_thread_read' then
+    cb({ items = { { type = 'user_message', text = 'history line' } } })
+  else
+    cb(nil, 'unexpected tool ' .. name)
+  end
+end
+Composer.reply('reply-thread')
+local hist_win = Composer.state().history_win
+check(wait_for(function()
+  return hist_win and vim.api.nvim_win_is_valid(hist_win)
+    and #vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(hist_win), 0, -1, false) > 0
+end), 'reply history pane did not load')
+check(#vim.api.nvim_tabpage_list_wins(vim.api.nvim_get_current_tabpage()) == 3,
+  'reply composer does not have three panes')
+MCP.tool = saved_tool2
+Composer.close(nil, true)
 print('unit_specs: composer save-to-send ok')
 
 print('unit_specs: PASS')

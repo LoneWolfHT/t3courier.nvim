@@ -1,5 +1,7 @@
 local Util = require('t3courier.util')
 local Context = require('t3courier.context')
+local MCP = require('t3courier.mcp')
+local State = require('t3courier.state')
 
 local M = {}
 
@@ -61,6 +63,42 @@ local function close_tab(tab)
   end
 end
 
+local function load_history(id, win, bufnr)
+  local thread_id = id
+  local comp = State.readonly(id)
+  if comp then thread_id = comp.thread_id end
+  if not thread_id then return end
+  MCP.tool('t3_thread_read', {
+    threadId = thread_id, view = 'messages', limit = 50, maxCharsPerItem = 20000,
+  }, function(res, err)
+    local lines = {}
+    if err then
+      lines = { 'Could not load thread history: ' .. tostring(err) }
+    else
+      local items = {}
+      for _, item in ipairs(res and (res.items or res.messages) or {}) do
+        if item.text and item.text ~= '' then items[#items + 1] = item end
+      end
+      for _, item in ipairs(vim.list_slice(items, math.max(1, #items - 11))) do
+        local role = item.type == 'user_message' and 'You' or 'Agent'
+        lines[#lines + 1] = ('[%s]'):format(role)
+        for _, line in ipairs(vim.split(item.text, '\n', { plain = true })) do
+          lines[#lines + 1] = line
+        end
+        lines[#lines + 1] = ''
+      end
+      if #lines == 0 then lines = { 'No messages yet.' } end
+    end
+    vim.schedule(function()
+      if not vim.api.nvim_win_is_valid(win) or not vim.api.nvim_buf_is_valid(bufnr) then return end
+      vim.bo[bufnr].modifiable = true
+      vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
+      vim.bo[bufnr].modifiable = false
+      vim.bo[bufnr].modified = false
+    end)
+  end)
+end
+
 local function mark(ref)
   if not vim.api.nvim_buf_is_valid(ref.bufnr) or not ref.s then return nil end
   local label = Context.render(ref)
@@ -73,7 +111,7 @@ local function mark(ref)
   return ok and id or nil
 end
 
-function M.open(source_buf, mode)
+function M.open(source_buf, mode, reply_to)
   if M.is_open() then
     vim.api.nvim_set_current_win(state.win)
     return state
@@ -93,9 +131,23 @@ function M.open(source_buf, mode)
 
   vim.cmd 'botright vsplit'
   local right = vim.api.nvim_get_current_win()
+  vim.api.nvim_win_set_width(right, math.floor(vim.o.columns * 0.5))
   local bufnr = vim.api.nvim_create_buf(false, true)
-  vim.api.nvim_win_set_buf(right, bufnr)
-  vim.api.nvim_win_set_width(right, math.max(48, math.floor(vim.o.columns * 0.4)))
+  local composer_win, history_win, history_buf = right, nil, nil
+  if reply_to then
+    vim.api.nvim_win_set_buf(right, vim.api.nvim_create_buf(false, true))
+    vim.cmd 'split'
+    history_win = vim.api.nvim_get_current_win()
+    history_buf = vim.api.nvim_win_get_buf(history_win)
+    composer_win = vim.fn.win_getid(vim.fn.winnr 'j')
+    vim.api.nvim_win_set_height(history_win, math.floor(vim.o.lines * 0.6))
+    vim.bo[history_buf].buftype = 'nofile'
+    vim.bo[history_buf].bufhidden = 'wipe'
+    vim.bo[history_buf].filetype = 'markdown'
+    vim.wo[history_win].winbar = ' [T3] thread history '
+    vim.wo[history_win].spell = false
+  end
+  vim.api.nvim_win_set_buf(composer_win, bufnr)
 
   vim.bo[bufnr].buftype = 'acwrite'
   -- acwrite needs a buffer name for :w; BufWriteCmd sends instead of writing a file.
@@ -109,11 +161,13 @@ function M.open(source_buf, mode)
   vim.bo[bufnr].swapfile = false
   vim.bo[bufnr].filetype = 'markdown'
   model_label = ''
-  vim.wo[right].winbar = winbar()
-  vim.wo[right].spell = false
+  vim.wo[composer_win].winbar = winbar()
+  vim.wo[composer_win].spell = false
 
-  state = { bufnr = bufnr, win = right, tab = tab, source_buf = source_buf, root = root,
-    refs = {}, mode = mode }
+  state = { bufnr = bufnr, win = composer_win, history_win = history_win,
+    tab = tab, source_buf = source_buf, root = root,
+    refs = {}, mode = mode, reply_to = reply_to }
+  if history_buf then load_history(reply_to, history_win, history_buf) end
   vim.api.nvim_create_autocmd('BufWriteCmd', {
     buffer = bufnr,
     callback = function()
@@ -210,8 +264,8 @@ function M.close(bufnr, force)
 end
 
 function M.reply(id)
-  if not M.is_open() then M.open() end
-  if state then state.reply_to = id end
+  if not M.is_open() then M.open(nil, nil, id)
+  elseif state then state.reply_to = id end
   M.focus()
   return state
 end
