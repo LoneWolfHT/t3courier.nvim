@@ -472,6 +472,8 @@ MCP.tool = function(name, _, cb)
     cb(nil, 'unexpected tool ' .. name)
   end
 end
+local saved_splitbelow = vim.o.splitbelow
+vim.o.splitbelow = true -- the user's config; orientation must not depend on it
 Composer.reply('reply-thread')
 local hist_win = Composer.state().history_win
 check(wait_for(function()
@@ -480,6 +482,12 @@ check(wait_for(function()
 end), 'reply history pane did not load')
 check(#vim.api.nvim_tabpage_list_wins(vim.api.nvim_get_current_tabpage()) == 3,
   'reply composer does not have three panes')
+check(hist_win ~= Composer.state().win, 'history and composer share a window')
+check(vim.fn.win_screenpos(hist_win)[1] < vim.fn.win_screenpos(Composer.state().win)[1],
+  'history pane is not above the composer')
+check(vim.wo[hist_win].winbar:find('thread history', 1, true) ~= nil,
+  'history window has no winbar')
+vim.o.splitbelow = saved_splitbelow
 MCP.tool = saved_tool2
 Composer.close(nil, true)
 print('unit_specs: composer save-to-send ok')

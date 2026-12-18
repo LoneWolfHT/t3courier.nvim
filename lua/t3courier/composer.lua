@@ -53,12 +53,14 @@ local function clear_marks()
   end
 end
 
-local function close_tab(tab)
+local function close_tab(tab, source_tab)
   if not vim.api.nvim_tabpage_is_valid(tab) then return end
   local current = vim.api.nvim_get_current_tabpage()
   if current ~= tab then vim.api.nvim_set_current_tabpage(tab) end
   pcall(vim.cmd, 'tabclose')
-  if current ~= tab and vim.api.nvim_tabpage_is_valid(current) then
+  if source_tab and vim.api.nvim_tabpage_is_valid(source_tab) then
+    vim.api.nvim_set_current_tabpage(source_tab)
+  elseif current ~= tab and vim.api.nvim_tabpage_is_valid(current) then
     vim.api.nvim_set_current_tabpage(current)
   end
 end
@@ -99,6 +101,32 @@ local function load_history(id, win, bufnr)
   end)
 end
 
+local function ensure_history_pane(id)
+  if not state or state.history_win then return end
+  local composer_win = state.win
+  vim.api.nvim_set_current_win(composer_win)
+  local splitbelow = vim.o.splitbelow
+  vim.o.splitbelow = false
+  vim.cmd 'split'
+  vim.o.splitbelow = splitbelow
+  local history_win = vim.api.nvim_get_current_win()
+  local history_buf = vim.api.nvim_win_get_buf(history_win)
+  state.composer_win = vim.fn.win_getid(vim.fn.winnr 'j')
+  state.win = state.composer_win
+  state.history_win = history_win
+  local usable = vim.o.lines - vim.o.cmdheight
+    - ((vim.o.laststatus == 2 or vim.o.laststatus == 3) and 1 or 0)
+    - (vim.o.showtabline > 0 and 1 or 0)
+  vim.api.nvim_win_set_height(history_win, math.max(3, math.floor(usable * 0.6)))
+  vim.bo[history_buf].buftype = 'nofile'
+  vim.bo[history_buf].bufhidden = 'wipe'
+  vim.bo[history_buf].filetype = 'markdown'
+  vim.wo[history_win].winbar = ' [T3] thread history '
+  vim.wo[history_win].spell = false
+  load_history(id, history_win, history_buf)
+  vim.api.nvim_set_current_win(state.win)
+end
+
 local function mark(ref)
   if not vim.api.nvim_buf_is_valid(ref.bufnr) or not ref.s then return nil end
   local label = Context.render(ref)
@@ -124,6 +152,7 @@ function M.open(source_buf, mode, reply_to)
   source_buf = source_buf and vim.api.nvim_buf_is_valid(source_buf) and source_buf or vim.api.nvim_get_current_buf()
   local root = Util.root(source_buf) or vim.fn.getcwd()
 
+  local source_tab = vim.api.nvim_get_current_tabpage()
   vim.cmd 'tabnew'
   local tab = vim.api.nvim_get_current_tabpage()
   local left = vim.api.nvim_get_current_win()
@@ -136,11 +165,17 @@ function M.open(source_buf, mode, reply_to)
   local composer_win, history_win, history_buf = right, nil, nil
   if reply_to then
     vim.api.nvim_win_set_buf(right, vim.api.nvim_create_buf(false, true))
+    local splitbelow = vim.o.splitbelow
+    vim.o.splitbelow = false -- history must be above the composer regardless of user setting
     vim.cmd 'split'
+    vim.o.splitbelow = splitbelow
     history_win = vim.api.nvim_get_current_win()
     history_buf = vim.api.nvim_win_get_buf(history_win)
     composer_win = vim.fn.win_getid(vim.fn.winnr 'j')
-    vim.api.nvim_win_set_height(history_win, math.floor(vim.o.lines * 0.6))
+    local usable = vim.o.lines - vim.o.cmdheight
+      - ((vim.o.laststatus == 2 or vim.o.laststatus == 3) and 1 or 0)
+      - (vim.o.showtabline > 0 and 1 or 0)
+    vim.api.nvim_win_set_height(history_win, math.max(3, math.floor(usable * 0.6)))
     vim.bo[history_buf].buftype = 'nofile'
     vim.bo[history_buf].bufhidden = 'wipe'
     vim.bo[history_buf].filetype = 'markdown'
@@ -165,7 +200,7 @@ function M.open(source_buf, mode, reply_to)
   vim.wo[composer_win].spell = false
 
   state = { bufnr = bufnr, win = composer_win, history_win = history_win,
-    tab = tab, source_buf = source_buf, root = root,
+    tab = tab, source_tab = source_tab, source_buf = source_buf, root = root,
     refs = {}, mode = mode, reply_to = reply_to }
   if history_buf then load_history(reply_to, history_win, history_buf) end
   vim.api.nvim_create_autocmd('BufWriteCmd', {
@@ -195,11 +230,11 @@ function M.open(source_buf, mode, reply_to)
     callback = function()
       if state and state.bufnr == bufnr then
         clear_marks()
-        local tab = state.tab
+        local tab, source_tab = state.tab, state.source_tab
         state = nil
         send_generation = send_generation + 1
         sending = false
-        vim.schedule(function() close_tab(tab) end)
+        vim.schedule(function() close_tab(tab, source_tab) end)
       end
     end,
   })
@@ -251,7 +286,7 @@ end
 
 function M.close(bufnr, force)
   if not state or (bufnr and state.bufnr ~= bufnr) then return end
-  local tab, old_buf = state.tab, state.bufnr
+  local tab, old_buf, source_tab = state.tab, state.bufnr, state.source_tab
   if vim.api.nvim_buf_is_valid(old_buf) then
     if vim.bo[old_buf].modified and not force then return end -- keep unsent edits managed
     if not pcall(vim.api.nvim_buf_delete, old_buf, { force = force == true }) then return end
@@ -260,12 +295,15 @@ function M.close(bufnr, force)
   state = nil
   send_generation = send_generation + 1
   sending = false
-  close_tab(tab)
+  close_tab(tab, source_tab)
 end
 
 function M.reply(id)
   if not M.is_open() then M.open(nil, nil, id)
-  elseif state then state.reply_to = id end
+  elseif state then
+    state.reply_to = id
+    ensure_history_pane(id)
+  end
   M.focus()
   return state
 end
