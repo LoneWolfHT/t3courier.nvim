@@ -432,6 +432,18 @@ check(sent_count == before_wa, 'composer draft was sent by :wa from another wind
 vim.api.nvim_win_close(0, true)
 Composer.close(nil, true)
 check(not Composer.is_open(), 'discarding a modified draft did not close the composer')
+
+-- A direct cw/cr send closes the composer it came from.
+local tabs_before = vim.fn.tabpagenr('$')
+Composer.set_send_handler(function(_, _, _, _, done, _, sent_bufnr)
+  if done then done() end
+  Composer.close(sent_bufnr)
+end)
+Composer.open(nil, 'write')
+vim.api.nvim_buf_set_lines(Composer.state().bufnr, 0, -1, false, { 'direct send' })
+Composer.send('write')
+check(not Composer.is_open(), 'direct send did not close the composer')
+check(vim.fn.tabpagenr('$') == tabs_before, 'direct send left the composer tab open')
 print('unit_specs: composer save-to-send ok')
 
 print('unit_specs: PASS')

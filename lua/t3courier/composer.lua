@@ -235,7 +235,13 @@ function M.send(mode)
   local refs = state and vim.deepcopy(state.refs) or {}
   local root = state and state.root or Util.root()
   local generation = send_generation
-  local sent = false
+  local was_modified = bufnr and vim.api.nvim_buf_is_valid(bufnr)
+    and vim.bo[bufnr].modified or false
+  if bufnr and vim.api.nvim_buf_is_valid(bufnr) then
+    -- Treat the current draft text as sent; any later edit makes it modified
+    -- again and keeps it managed on completion.
+    vim.bo[bufnr].modified = false
+  end
   sending = true
   local done = function()
     if generation == send_generation then sending = false end
@@ -243,11 +249,11 @@ function M.send(mode)
   local ok, err = pcall(send_handler, mode or 'auto', prompt, refs, root, done, reply_to, bufnr)
   if not ok then
     done()
+    if bufnr and vim.api.nvim_buf_is_valid(bufnr) then vim.bo[bufnr].modified = was_modified end
     vim.notify('T3 send failed: ' .. tostring(err), vim.log.levels.ERROR)
     return false
   end
-  sent = true
-  if sent and state and state.bufnr == bufnr and mode then state.mode = mode end
+  if state and state.bufnr == bufnr and mode then state.mode = mode end
   return true
 end
 
