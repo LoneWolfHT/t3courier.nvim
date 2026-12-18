@@ -391,9 +391,10 @@ print('unit_specs: patch nil clearing ok')
 
 -- Writing the composer buffer sends the draft with its chosen mode.
 local Composer = require('t3courier.composer')
-local sent_mode, sent_prompt
+local sent_mode, sent_prompt, sent_count = nil, nil, 0
 Composer.set_send_handler(function(mode, prompt, _, _, done)
   sent_mode, sent_prompt = mode, prompt
+  sent_count = sent_count + 1
   if done then done() end
 end)
 Composer.open(nil, 'write')
@@ -415,6 +416,20 @@ vim.cmd 'w'
 check(wait_for(function() return sent_mode ~= nil end), 'composer :w did not ask for a mode')
 check(sent_mode == 'readonly', 'composer :w did not use the chosen mode')
 vim.fn.confirm = saved_confirm
+Composer.close()
+
+-- :wa from another window must not send the draft.
+local before_wa = sent_count
+Composer.open(nil, 'write')
+vim.api.nvim_buf_set_lines(Composer.state().bufnr, 0, -1, false, { 'wa draft' })
+vim.cmd 'vsplit'
+local other = vim.api.nvim_create_buf(false, true)
+pcall(vim.api.nvim_buf_set_name, other, vim.fn.tempname())
+vim.api.nvim_win_set_buf(0, other)
+vim.cmd 'wa'
+vim.wait(200, function() return false end)
+check(sent_count == before_wa, 'composer draft was sent by :wa from another window')
+vim.api.nvim_win_close(0, true)
 Composer.close()
 print('unit_specs: composer save-to-send ok')
 

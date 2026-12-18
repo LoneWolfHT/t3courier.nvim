@@ -107,16 +107,21 @@ function M.open(source_buf, mode)
   vim.api.nvim_create_autocmd('BufWriteCmd', {
     buffer = bufnr,
     callback = function()
-      if vim.api.nvim_get_current_buf() ~= bufnr then
-        -- :wa from another buffer must not send a draft.
-        vim.bo[bufnr].modified = false
-        return
-      end
       local send_mode = state and state.mode
+      -- :wa temporarily makes each written buffer current; decide in a
+      -- scheduled callback, after the original window has been restored.
       vim.schedule(function()
-        if state and state.bufnr == bufnr then M.send(send_mode) end
+        if not state or state.bufnr ~= bufnr then return end
+        local win = state.win
+        if not vim.api.nvim_win_is_valid(win) or vim.api.nvim_get_current_win() ~= win
+            or vim.api.nvim_get_current_buf() ~= bufnr then
+          return -- a write from another buffer/window must not send the draft
+        end
+        local accepted = M.send(send_mode)
+        if vim.api.nvim_buf_is_valid(bufnr) then
+          vim.bo[bufnr].modified = not accepted
+        end
       end)
-      vim.bo[bufnr].modified = false
     end,
   })
   fetch_model(root)
@@ -124,7 +129,18 @@ function M.open(source_buf, mode)
     buffer = bufnr,
     once = true,
     callback = function()
-      if state and state.bufnr == bufnr then clear_marks() state = nil end
+      if state and state.bufnr == bufnr then
+        clear_marks()
+        state = nil
+        send_generation = send_generation + 1
+        sending = false
+        local tab = vim.api.nvim_get_current_tabpage()
+        vim.schedule(function()
+          if vim.api.nvim_tabpage_is_valid(tab) then
+            pcall(vim.api.nvim_tabpage_close, tab)
+          end
+        end)
+      end
     end,
   })
   return state
@@ -181,7 +197,7 @@ function M.close(bufnr)
   send_generation = send_generation + 1
   sending = false
   if vim.api.nvim_buf_is_valid(old_buf) then
-    pcall(vim.api.nvim_buf_delete, old_buf, { force = true })
+    pcall(vim.api.nvim_buf_delete, old_buf, { force = false })
   end
   if vim.api.nvim_tabpage_is_valid(tab) then pcall(vim.api.nvim_tabpage_close, tab) end
 end
@@ -195,9 +211,9 @@ end
 
 function M.send(mode)
   if not M.is_open() then M.open(nil, mode) end
-  if sending or not send_handler then return end
+  if sending or not send_handler then return false end
   local prompt = M.prompt()
-  if vim.trim(prompt) == '' then return end
+  if vim.trim(prompt) == '' then return false end
   local reply_to = state and state.reply_to or nil
   local bufnr = state and state.bufnr
   if not reply_to then
@@ -206,7 +222,7 @@ function M.send(mode)
       local choice = vim.fn.confirm('Send draft as?', '&write\n&readonly\n&Cancel', 1)
       if choice == 1 then mode = 'write'
       elseif choice == 2 then mode = 'readonly'
-      else return end
+      else return false end
     end
   end
   local refs = state and vim.deepcopy(state.refs) or {}
@@ -221,10 +237,11 @@ function M.send(mode)
   if not ok then
     done()
     vim.notify('T3 send failed: ' .. tostring(err), vim.log.levels.ERROR)
-    return
+    return false
   end
   sent = true
   if sent and state and state.bufnr == bufnr and mode then state.mode = mode end
+  return true
 end
 
 return M
