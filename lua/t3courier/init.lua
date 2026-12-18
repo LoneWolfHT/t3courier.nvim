@@ -116,7 +116,7 @@ local function activate()
   end, 'reference the line under the cursor in the composer')
 
   map('n', '<leader>co', function() Composer.open() vim.cmd 'startinsert' end, 'open/focus composer')
-  map('n', '<leader>cc', function() Composer.close() end, 'discard draft and close composer')
+  map('n', '<leader>cc', function() Composer.close(nil, true) end, 'discard draft and close composer')
   local function send_or_open(mode)
     if Composer.is_open() then Composer.send(mode)
     else Composer.open(nil, mode) end

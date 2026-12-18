@@ -430,7 +430,8 @@ vim.cmd 'wa'
 vim.wait(200, function() return false end)
 check(sent_count == before_wa, 'composer draft was sent by :wa from another window')
 vim.api.nvim_win_close(0, true)
-Composer.close()
+Composer.close(nil, true)
+check(not Composer.is_open(), 'discarding a modified draft did not close the composer')
 print('unit_specs: composer save-to-send ok')
 
 print('unit_specs: PASS')

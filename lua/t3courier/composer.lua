@@ -51,6 +51,16 @@ local function clear_marks()
   end
 end
 
+local function close_tab(tab)
+  if not vim.api.nvim_tabpage_is_valid(tab) then return end
+  local current = vim.api.nvim_get_current_tabpage()
+  if current ~= tab then vim.api.nvim_set_current_tabpage(tab) end
+  pcall(vim.cmd, 'tabclose')
+  if current ~= tab and vim.api.nvim_tabpage_is_valid(current) then
+    vim.api.nvim_set_current_tabpage(current)
+  end
+end
+
 local function mark(ref)
   if not vim.api.nvim_buf_is_valid(ref.bufnr) or not ref.s then return nil end
   local label = Context.render(ref)
@@ -131,15 +141,11 @@ function M.open(source_buf, mode)
     callback = function()
       if state and state.bufnr == bufnr then
         clear_marks()
+        local tab = state.tab
         state = nil
         send_generation = send_generation + 1
         sending = false
-        local tab = vim.api.nvim_get_current_tabpage()
-        vim.schedule(function()
-          if vim.api.nvim_tabpage_is_valid(tab) then
-            pcall(vim.api.nvim_tabpage_close, tab)
-          end
-        end)
+        vim.schedule(function() close_tab(tab) end)
       end
     end,
   })
@@ -189,17 +195,18 @@ function M.prompt()
     vim.api.nvim_buf_get_lines(state.bufnr, 0, -1, false), state.source_buf, state.root, source_win)
 end
 
-function M.close(bufnr)
+function M.close(bufnr, force)
   if not state or (bufnr and state.bufnr ~= bufnr) then return end
-  clear_marks()
   local tab, old_buf = state.tab, state.bufnr
+  if vim.api.nvim_buf_is_valid(old_buf) then
+    if vim.bo[old_buf].modified and not force then return end -- keep unsent edits managed
+    if not pcall(vim.api.nvim_buf_delete, old_buf, { force = force == true }) then return end
+  end
+  clear_marks()
   state = nil
   send_generation = send_generation + 1
   sending = false
-  if vim.api.nvim_buf_is_valid(old_buf) then
-    pcall(vim.api.nvim_buf_delete, old_buf, { force = false })
-  end
-  if vim.api.nvim_tabpage_is_valid(tab) then pcall(vim.api.nvim_tabpage_close, tab) end
+  close_tab(tab)
 end
 
 function M.reply(id)
