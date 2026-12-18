@@ -82,7 +82,7 @@ function M.capture_base(thread, cb)
   git({ '-C', thread.worktree, 'rev-parse', 'HEAD' }, thread.root, function(ok, out)
     if ok and out ~= '' then
       thread.base_commit = out
-      State.set_thread(thread.id, thread, thread.root)
+      State.patch_thread(thread.id, thread.root, { base_commit = out })
     end
     if cb then cb() end
   end)
@@ -217,7 +217,7 @@ local function present_review(root, files)
           for _, b in ipairs(buffers) do Review.set_on_resolved(b, nil) end
           thread.merged = true
           thread.status = 'settled'
-          State.set_thread(thread.id, thread, root)
+          State.patch_thread(thread.id, root, { merged = true, status = 'settled' })
           MCP.settle_thread(thread.id)
         end
         local shown, show_err = pcall(Review.show, blocks)
@@ -242,7 +242,7 @@ local function present_review(root, files)
     else
       thread.merged = true
       thread.status = 'settled'
-      State.set_thread(thread.id, thread, root)
+      State.patch_thread(thread.id, root, { merged = true, status = 'settled' })
       MCP.settle_thread(thread.id)
       Notify.done(('%s merged'):format(thread.title))
     end
@@ -280,6 +280,7 @@ function M.on_settled(thread)
   if session.thread.id ~= thread.id then return end
   local root = thread.root
   thread.reconciling = nil
+  State.patch_thread(thread.id, root, { reconciling = State.UNSET })
   present_review(root, thread.agent_files or scope(thread))
 end
 
@@ -289,7 +290,7 @@ function M.abort(thread)
   if thread and thread.id ~= session.thread.id then return end
   if thread then
     thread.reconciling = nil
-    State.set_thread(thread.id, thread, thread.root or session.thread.root)
+    State.patch_thread(thread.id, thread.root or session.thread.root, { reconciling = State.UNSET })
   end
   unlock()
 end
@@ -303,7 +304,8 @@ function M.cancel(settle)
   M.abort(thread)
   if settle ~= false then
     thread.status = 'settled'
-    State.set_thread(thread.id, thread, thread.root or Util.root() or vim.fn.getcwd())
+    State.patch_thread(thread.id, thread.root or Util.root() or vim.fn.getcwd(),
+      { status = 'settled' })
     MCP.settle_thread(thread.id)
   end
   Notify.done('Merge cancelled — buffers unlocked')
@@ -334,7 +336,8 @@ function M.pause()
   pcall(vim.cmd 'wa')
   thread.review_paused = true
   thread.review_remaining = remaining
-  State.set_thread(thread.id, thread, root)
+  State.patch_thread(thread.id, root,
+    { review_paused = true, review_remaining = remaining })
   M.cancel(false)
   Notify.done('Merge paused — the remaining changes are kept for review')
 end
@@ -352,6 +355,7 @@ function M.start()
     if thread.mode == 'write' and thread.worktree and thread.status == 'done' and not thread.merged
         and vim.fn.isdirectory(thread.worktree) ~= 0 then
       thread.reconciling = nil -- a reapply interrupted by a restart is stale
+      State.patch_thread(thread.id, root, { reconciling = State.UNSET })
       if not current or (thread.started_at or 0) > (current.started_at or 0) then current = thread end
     end
   end
@@ -360,7 +364,7 @@ function M.start()
   if current.review_paused then
     local files = current.review_remaining or scope(current)
     current.review_paused = nil
-    State.set_thread(current.id, current, root)
+    State.patch_thread(current.id, root, { review_paused = State.UNSET })
     Save.all(root)
     session = { thread = current, locked = lock_buffers(root, scope(current)) }
     present_review(root, files)
@@ -406,7 +410,8 @@ function M.start()
   local function recover()
     if not valid() then return end
     current.reconciling = nil
-    State.set_thread(current.id, current, root)
+    current.status = 'done'
+    State.patch_thread(current.id, root, { reconciling = State.UNSET, status = 'done' })
     unlock()
     Notify.error('Rebase could not be sent — merge cancelled, try <leader>tr again')
   end
@@ -414,7 +419,8 @@ function M.start()
   local function ask_reapply()
     if not valid() then return end
     current.reconciling = true
-    State.set_thread(current.id, current, root)
+    current.status = 'running'
+    State.patch_thread(current.id, root, { reconciling = true, status = 'running' })
     Threads.send(current.id,
       'Your work was committed in the worktree. The user has since changed some of the same files; those current versions are now in your worktree. Please reapply your changes on top of them and resolve any overlap. Do not revert the user\'s changes.',
       { mode = 'auto', cb = function(ok) if not ok then recover() end end })
@@ -428,11 +434,11 @@ function M.start()
   agent_files(current, function(changed)
     if not valid() then return end
     current.agent_files = changed
-    State.set_thread(current.id, current, root)
+    State.patch_thread(current.id, root, { agent_files = changed })
     if #changed == 0 then
       current.merged = true
       current.status = 'settled'
-      State.set_thread(current.id, current, root)
+      State.patch_thread(current.id, root, { merged = true, status = 'settled' })
       MCP.settle_thread(current.id)
       unlock()
       Notify.done('nothing to merge')

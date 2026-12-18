@@ -66,7 +66,9 @@ function M.open(id)
     local threads = Threads.all(root)
     local newest
     for _, candidate in pairs(threads) do
-      if not newest or (candidate.started_at or 0) > (newest.started_at or 0) then newest = candidate end
+      if not (State.readonly(candidate.id) and State.readonly(candidate.id).superseded_by) then
+        if not newest or (candidate.started_at or 0) > (newest.started_at or 0) then newest = candidate end
+      end
     end
     thread = newest
   end
@@ -84,6 +86,15 @@ function M.open(id)
       'The agent has not replied yet.',
     }
   end
+  local comp = State.readonly(thread.id)
+  local active = comp and (comp.status == 'pending' or comp.status == 'sending'
+    or comp.status == 'running' or comp.status == 'settling')
+  local waiting = not thread.reply and active
+  if waiting then lines = { 'Waiting for this task’s answer…' }
+  elseif not thread.reply and comp then
+    lines = { 'readonly · ' .. tostring(comp.status),
+      comp.reason and ('reason: ' .. tostring(comp.reason)) or '' }
+  end
   local bufnr, win = floating(lines)
   vim.bo[bufnr].filetype = 'markdown'
   vim.bo[bufnr].modifiable = false
@@ -94,8 +105,10 @@ function M.open(id)
     if path then open_file(path, line or 1, thread.root or root) end
   end, { buffer = bufnr, silent = true, desc = 'Open referenced file' })
 
-  if not thread.reply then
-    Threads.read(thread.id, function(res, err)
+  if not thread.reply and comp then
+    -- Already rendered above; do not re-read the shared lead thread.
+  elseif not thread.reply then
+    Threads.read(thread.thread_id or thread.id, function(res, err)
       if err or not res then return end
       local text = Threads.reply_text(res)
       if not text then return end
@@ -104,8 +117,8 @@ function M.open(id)
           vim.bo[bufnr].modifiable = true
           vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, vim.split(text, '\n', { plain = true }))
           vim.bo[bufnr].modifiable = false
+          State.patch_thread(thread.id, thread.root or root, { reply = text })
           thread.reply = text
-          State.set_thread(thread.id, thread, thread.root)
         end
       end)
     end)

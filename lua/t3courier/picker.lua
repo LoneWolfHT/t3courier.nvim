@@ -1,4 +1,5 @@
 local Threads = require('t3courier.threads')
+local State = require('t3courier.state')
 local Util = require('t3courier.util')
 local Notify = require('t3courier.notify')
 
@@ -49,7 +50,19 @@ function M.open()
         write(cache[thread.id])
         return
       end
-      Threads.read(thread.id, function(res)
+      if thread.reply then
+        write(vim.split(thread.reply, '\n', { plain = true }))
+        return
+      end
+      local comp = State.readonly(thread.id)
+      if comp then
+        local active = comp.status == 'pending' or comp.status == 'sending'
+          or comp.status == 'running' or comp.status == 'settling'
+        write { active and 'Waiting for this task’s answer…'
+          or ('readonly · ' .. tostring(comp.status)) }
+        return
+      end
+      Threads.read(thread.thread_id or thread.id, function(res)
         if not res then return end
         local text = Threads.reply_text(res) or vim.inspect(res)
         local lines = vim.split(text, '\n', { plain = true })
