@@ -11,10 +11,13 @@ local settle_seq = 0
 local settle_inflight = {}
 local write_inflight = {}
 
-local function gen_guard(fn)
+local function gen_guard(fn, on_stale)
   local gen = MCP.credential_generation()
   return function(...)
-    if gen ~= MCP.credential_generation() or MCP.stopped() then return end
+    if gen ~= MCP.credential_generation() or MCP.stopped() then
+      if on_stale then on_stale() end
+      return
+    end
     fn(...)
   end
 end
@@ -166,6 +169,7 @@ function M.launch(mode, prompt, refs, root, cb, saved_files)
               local record = d.pending_writes[write_id]
               if record then record.status = 'outcome_unknown' record.reason = 'worktree not ready' end
             end)
+            write_inflight[write_id] = nil
             Notify.report('Write task outcome unknown — reconciling in background')
             if cb then cb(nil) end
             M.reconcile_write(write_id)
@@ -176,6 +180,14 @@ function M.launch(mode, prompt, refs, root, cb, saved_files)
     else
       ready()
     end
+    end, function()
+      write_inflight[write_id] = nil
+      State.transaction(function(d)
+        local record = d.pending_writes[write_id]
+        if record then record.status = 'outcome_unknown' record.reason = 'credentials changed' end
+      end)
+      if cb then cb(nil, 'credentials changed') end
+      M.reconcile_write(write_id)
     end))
   end
 
@@ -441,7 +453,25 @@ function M.reconcile_write(local_id, cb)
       else
         ready()
       end
+    end, function()
+      write_reconciling[local_id] = nil
+      write_inflight[local_id] = nil
+      State.transaction(function(d)
+        local record = d.pending_writes[local_id]
+        if record then record.status = 'outcome_unknown' record.reason = 'credentials changed' end
+      end)
+      if cb then cb(nil, 'credentials changed') end
+      release_write_waiters(local_id, nil)
     end))
+  end, function()
+    write_reconciling[local_id] = nil
+    write_inflight[local_id] = nil
+    State.transaction(function(d)
+      local record = d.pending_writes[local_id]
+      if record then record.status = 'outcome_unknown' record.reason = 'credentials changed' end
+    end)
+    if cb then cb(nil, 'credentials changed') end
+    release_write_waiters(local_id, nil)
   end))
 end
 
