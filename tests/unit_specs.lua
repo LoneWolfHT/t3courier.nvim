@@ -389,4 +389,31 @@ local cleared = State.thread('clear-thr', clear_root)
 check(cleared and cleared.settled_run == nil, 'State.UNSET did not clear a field')
 print('unit_specs: patch nil clearing ok')
 
+-- Writing the composer buffer sends the draft with its chosen mode.
+local Composer = require('t3courier.composer')
+local sent_mode, sent_prompt
+Composer.set_send_handler(function(mode, prompt, _, _, done)
+  sent_mode, sent_prompt = mode, prompt
+  if done then done() end
+end)
+Composer.open(nil, 'write')
+vim.api.nvim_buf_set_lines(Composer.state().bufnr, 0, -1, false, { 'save-send prompt' })
+vim.cmd 'w'
+check(wait_for(function() return sent_mode ~= nil end), 'composer :w did not send')
+check(sent_mode == 'write' and sent_prompt and sent_prompt:find('save-send prompt', 1, true),
+  'composer :w sent the wrong mode or prompt: ' .. tostring(sent_mode) .. ' / ' .. tostring(sent_prompt))
+Composer.close()
+
+local saved_confirm = vim.fn.confirm
+vim.fn.confirm = function() return 2 end
+sent_mode = nil
+Composer.open()
+vim.api.nvim_buf_set_lines(Composer.state().bufnr, 0, -1, false, { 'ask-mode prompt' })
+vim.cmd 'w'
+check(wait_for(function() return sent_mode ~= nil end), 'composer :w did not ask for a mode')
+check(sent_mode == 'readonly', 'composer :w did not use the chosen mode')
+vim.fn.confirm = saved_confirm
+Composer.close()
+print('unit_specs: composer save-to-send ok')
+
 print('unit_specs: PASS')

@@ -83,9 +83,10 @@ Paste this into a T3 Code thread to pair Neovim.
 | `<leader>cl` | attach the current line |
 | `<leader>co` | open the composer in insert mode |
 | `<leader>cc` | discard the draft and close its tab |
-| `<leader>cw` | send a write task |
+| `<leader>cw` | send the open draft as a write task, or open a write draft |
 | `:T3CourierLead` | create or show this project's lead thread |
-| `<leader>cr` | send a readonly task |
+| `<leader>cr` | send the open draft as a readonly task, or open a readonly draft |
+| `:w` in the composer | send the draft (asks for write/readonly if it was opened with `<leader>co`/`cv`/`cl`) |
 | `<leader>ct` | pick one of this plugin's threads in this project (needs telescope) |
 | `<leader>ca` | open the newest answer in this project |
 | `<leader>cm` | reply in the newest thread |
@@ -121,7 +122,7 @@ The composer opens in normal mode via `<leader>co` and is put into insert mode f
 
 With blink.cmp, completion offers `@buffer` / `@last` (source file), `@lastline` (source file at the cursor line), and paths of open project files. Typed by hand, `@this` behaves like `@lastline`; `@diagnostics` sends only the source file path; any other `@path` is sent as written. A reference ends at the next space, so write `@this .` rather than `@this.`. A lone `@` followed by a space stays as `@`; `@foo` becomes `foo`.
 
-Sending saves modified, modifiable, non-readonly buffers under the composer's root before calling T3; a failed send leaves those files saved. An empty draft opens the composer and sends nothing. Write tasks start a new thread; read-only tasks go to the project's lead thread. Press `<leader>cm` to reply in the newest thread.
+Sending saves modified, modifiable, non-readonly buffers under the composer's root before calling T3; a failed send leaves those files saved. Writing the composer with `:w` sends the draft; drafts opened with `<leader>co`/`cv`/`cl` ask whether to send as write or readonly. An empty draft opens the composer and sends nothing. Write tasks start a new thread; read-only tasks go to the project's lead thread. Press `<leader>cm` to reply in the newest thread.
 
 ## Review and merge
 

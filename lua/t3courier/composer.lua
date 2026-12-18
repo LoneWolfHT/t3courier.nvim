@@ -61,7 +61,7 @@ local function mark(ref)
   return ok and id or nil
 end
 
-function M.open(source_buf)
+function M.open(source_buf, mode)
   if M.is_open() then
     vim.api.nvim_set_current_win(state.win)
     return state
@@ -85,7 +85,9 @@ function M.open(source_buf)
   vim.api.nvim_win_set_buf(right, bufnr)
   vim.api.nvim_win_set_width(right, math.max(48, math.floor(vim.o.columns * 0.4)))
 
-  vim.bo[bufnr].buftype = 'nofile'
+  vim.bo[bufnr].buftype = 'acwrite'
+  -- acwrite needs a buffer name for :w; BufWriteCmd sends instead of writing a file.
+  pcall(vim.api.nvim_buf_set_name, bufnr, vim.fn.tempname())
   vim.bo[bufnr].bufhidden = 'hide'
   vim.bo[bufnr].swapfile = false
   vim.bo[bufnr].filetype = 'markdown'
@@ -93,7 +95,16 @@ function M.open(source_buf)
   vim.wo[right].winbar = winbar()
   vim.wo[right].spell = false
 
-  state = { bufnr = bufnr, win = right, tab = tab, source_buf = source_buf, root = root, refs = {} }
+  state = { bufnr = bufnr, win = right, tab = tab, source_buf = source_buf, root = root,
+    refs = {}, mode = mode }
+  vim.api.nvim_create_autocmd('BufWriteCmd', {
+    buffer = bufnr,
+    callback = function()
+      vim.schedule(function()
+        if M.is_open() and state.bufnr == bufnr then M.send(state.mode) end
+      end)
+    end,
+  })
   fetch_model(root)
   vim.api.nvim_create_autocmd('BufWipeout', {
     buffer = bufnr,
@@ -164,8 +175,16 @@ function M.reply(id)
 end
 
 function M.send(mode)
-  if not M.is_open() then M.open() end
+  if not M.is_open() then M.open(nil, mode) end
   if sending then return end
+  mode = mode or (state and state.mode)
+  if not mode then
+    local choice = vim.fn.confirm('Send draft as?', '&write\n&readonly\n&Cancel', 1)
+    if choice == 1 then mode = 'write'
+    elseif choice == 2 then mode = 'readonly'
+    else return end
+  end
+  if state then state.mode = mode end
   if not send_handler then return end
   local prompt = M.prompt()
   if vim.trim(prompt) == '' then return end

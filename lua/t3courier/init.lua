@@ -117,8 +117,13 @@ local function activate()
 
   map('n', '<leader>co', function() Composer.open() vim.cmd 'startinsert' end, 'open/focus composer')
   map('n', '<leader>cc', function() Composer.close() end, 'discard draft and close composer')
-  map('n', '<leader>cw', function() Composer.send 'write' end, 'send draft as a write task')
-  map('n', '<leader>cr', function() Composer.send 'readonly' end, 'send draft as a readonly task')
+  local function send_or_open(mode)
+    if Composer.is_open() then Composer.send(mode)
+    else Composer.open(nil, mode) end
+  end
+  map('n', '<leader>cw', function() send_or_open 'write' end, 'send write draft (or open one pre-armed)')
+  map('n', '<leader>cr', function() send_or_open 'readonly' end,
+    'send readonly draft (or open one pre-armed)')
   map('n', '<leader>cm', function()
     local root = Util.root() or vim.fn.getcwd()
     local newest
