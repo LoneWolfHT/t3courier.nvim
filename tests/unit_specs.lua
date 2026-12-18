@@ -397,9 +397,11 @@ Composer.set_send_handler(function(mode, prompt, _, _, done)
   if done then done() end
 end)
 Composer.open(nil, 'write')
-vim.api.nvim_buf_set_lines(Composer.state().bufnr, 0, -1, false, { 'save-send prompt' })
+local draft_buf = Composer.state().bufnr
+vim.api.nvim_buf_set_lines(draft_buf, 0, -1, false, { 'save-send prompt' })
 vim.cmd 'w'
 check(wait_for(function() return sent_mode ~= nil end), 'composer :w did not send')
+check(vim.bo[draft_buf].modified == false, 'composer buffer stayed modified after :w')
 check(sent_mode == 'write' and sent_prompt and sent_prompt:find('save-send prompt', 1, true),
   'composer :w sent the wrong mode or prompt: ' .. tostring(sent_mode) .. ' / ' .. tostring(sent_prompt))
 Composer.close()

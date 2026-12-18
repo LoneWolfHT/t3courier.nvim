@@ -42,7 +42,7 @@ local function activate()
 
   Composer.set_model_hook(function(root, cb) Lead.model_label(root, cb) end)
 
-  Composer.set_send_handler(function(mode, prompt, refs, root, done, reply_to)
+  Composer.set_send_handler(function(mode, prompt, refs, root, done, reply_to, bufnr)
     local Save = optional('t3courier.save')
     local saved_files = {}
     if Save then
@@ -52,27 +52,27 @@ local function activate()
     if reply_to and State.readonly(reply_to) then
       Lead.reply(root, reply_to, prompt, refs, function(comp)
         if done then done() end
-        if comp then Composer.close() end
+        if comp then Composer.close(bufnr) end
       end)
       return
     end
     if reply_to then
       Threads.send(reply_to, prompt, { mode = 'auto', cb = function(ok)
         if done then done() end
-        if ok then Composer.close() end
+        if ok then Composer.close(bufnr) end
       end })
       return
     end
     if mode == 'readonly' then
       Lead.send(root, prompt, refs, { cb = function(comp)
         if done then done() end
-        if comp then Composer.close() end
+        if comp then Composer.close(bufnr) end
       end })
       return
     end
     Threads.launch(mode, prompt, refs, root, function(id)
       if done then done() end
-      if id then Composer.close() end
+      if id then Composer.close(bufnr) end
     end, saved_files)
   end)
 

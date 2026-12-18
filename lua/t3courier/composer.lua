@@ -10,12 +10,14 @@ local model_hook = nil
 local model_label = ''
 local model_generation = 0
 local sending = false
+local send_generation = 0
+local draft_counter = 0
 
 function M.set_send_handler(fn) send_handler = fn end
 function M.set_model_hook(fn) model_hook = fn end
 
 local function winbar()
-  return ' [T3] cw write · cr readonly · cc discard'
+  return ' [T3] :w sends · cw write · cr readonly · cc discard'
     .. (model_label ~= '' and (' · model: ' .. model_label) or '') .. ' '
 end
 
@@ -87,8 +89,13 @@ function M.open(source_buf, mode)
 
   vim.bo[bufnr].buftype = 'acwrite'
   -- acwrite needs a buffer name for :w; BufWriteCmd sends instead of writing a file.
-  pcall(vim.api.nvim_buf_set_name, bufnr, vim.fn.tempname())
-  vim.bo[bufnr].bufhidden = 'hide'
+  draft_counter = draft_counter + 1
+  local name = ('t3courier://draft-%d-%d'):format(vim.fn.getpid(), draft_counter)
+  local named = pcall(vim.api.nvim_buf_set_name, bufnr, name)
+  if not named then
+    named = pcall(vim.api.nvim_buf_set_name, bufnr, vim.fn.tempname())
+  end
+  vim.bo[bufnr].bufhidden = 'wipe'
   vim.bo[bufnr].swapfile = false
   vim.bo[bufnr].filetype = 'markdown'
   model_label = ''
@@ -100,9 +107,16 @@ function M.open(source_buf, mode)
   vim.api.nvim_create_autocmd('BufWriteCmd', {
     buffer = bufnr,
     callback = function()
+      if vim.api.nvim_get_current_buf() ~= bufnr then
+        -- :wa from another buffer must not send a draft.
+        vim.bo[bufnr].modified = false
+        return
+      end
+      local send_mode = state and state.mode
       vim.schedule(function()
-        if M.is_open() and state.bufnr == bufnr then M.send(state.mode) end
+        if state and state.bufnr == bufnr then M.send(send_mode) end
       end)
+      vim.bo[bufnr].modified = false
     end,
   })
   fetch_model(root)
@@ -159,11 +173,16 @@ function M.prompt()
     vim.api.nvim_buf_get_lines(state.bufnr, 0, -1, false), state.source_buf, state.root, source_win)
 end
 
-function M.close()
-  if not state then return end
+function M.close(bufnr)
+  if not state or (bufnr and state.bufnr ~= bufnr) then return end
   clear_marks()
-  local tab = state.tab
+  local tab, old_buf = state.tab, state.bufnr
   state = nil
+  send_generation = send_generation + 1
+  sending = false
+  if vim.api.nvim_buf_is_valid(old_buf) then
+    pcall(vim.api.nvim_buf_delete, old_buf, { force = true })
+  end
   if vim.api.nvim_tabpage_is_valid(tab) then pcall(vim.api.nvim_tabpage_close, tab) end
 end
 
@@ -176,28 +195,36 @@ end
 
 function M.send(mode)
   if not M.is_open() then M.open(nil, mode) end
-  if sending then return end
-  mode = mode or (state and state.mode)
-  if not mode then
-    local choice = vim.fn.confirm('Send draft as?', '&write\n&readonly\n&Cancel', 1)
-    if choice == 1 then mode = 'write'
-    elseif choice == 2 then mode = 'readonly'
-    else return end
-  end
-  if state then state.mode = mode end
-  if not send_handler then return end
+  if sending or not send_handler then return end
   local prompt = M.prompt()
   if vim.trim(prompt) == '' then return end
+  local reply_to = state and state.reply_to or nil
+  local bufnr = state and state.bufnr
+  if not reply_to then
+    mode = mode or (state and state.mode)
+    if not mode then
+      local choice = vim.fn.confirm('Send draft as?', '&write\n&readonly\n&Cancel', 1)
+      if choice == 1 then mode = 'write'
+      elseif choice == 2 then mode = 'readonly'
+      else return end
+    end
+  end
   local refs = state and vim.deepcopy(state.refs) or {}
   local root = state and state.root or Util.root()
+  local generation = send_generation
+  local sent = false
   sending = true
-  local done = function() sending = false end
-  local reply_to = state and state.reply_to or nil
-  local ok, err = pcall(send_handler, mode, prompt, refs, root, done, reply_to)
-  if not ok then
-    sending = false
-    vim.notify('T3 send failed: ' .. tostring(err), vim.log.levels.ERROR)
+  local done = function()
+    if generation == send_generation then sending = false end
   end
+  local ok, err = pcall(send_handler, mode or 'auto', prompt, refs, root, done, reply_to, bufnr)
+  if not ok then
+    done()
+    vim.notify('T3 send failed: ' .. tostring(err), vim.log.levels.ERROR)
+    return
+  end
+  sent = true
+  if sent and state and state.bufnr == bufnr and mode then state.mode = mode end
 end
 
 return M

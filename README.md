@@ -122,7 +122,7 @@ The composer opens in normal mode via `<leader>co` and is put into insert mode f
 
 With blink.cmp, completion offers `@buffer` / `@last` (source file), `@lastline` (source file at the cursor line), and paths of open project files. Typed by hand, `@this` behaves like `@lastline`; `@diagnostics` sends only the source file path; any other `@path` is sent as written. A reference ends at the next space, so write `@this .` rather than `@this.`. A lone `@` followed by a space stays as `@`; `@foo` becomes `foo`.
 
-Sending saves modified, modifiable, non-readonly buffers under the composer's root before calling T3; a failed send leaves those files saved. Writing the composer with `:w` sends the draft; drafts opened with `<leader>co`/`cv`/`cl` ask whether to send as write or readonly. An empty draft opens the composer and sends nothing. Write tasks start a new thread; read-only tasks go to the project's lead thread. Press `<leader>cm` to reply in the newest thread.
+Sending saves modified, modifiable, non-readonly buffers under the composer's root before calling T3; a failed send leaves those files saved. Writing the focused composer with `:w` sends the draft; drafts without a chosen mode ask whether to send as write or readonly. `:wa` from another buffer does not send a draft. An empty draft opens the composer and sends nothing. Write tasks start a new thread; read-only tasks go to the project's lead thread. Press `<leader>cm` to reply in the newest thread.
 
 ## Review and merge
 
