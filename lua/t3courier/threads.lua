@@ -343,6 +343,11 @@ local function release_write_waiters(id, result)
 end
 
 function M.reconcile_write(local_id, cb)
+  if MCP.stopped() then
+    if cb then cb(nil, 'stopped') end
+    release_write_waiters(local_id, nil)
+    return
+  end
   local pending = State.pending_writes()[local_id]
   if not pending or write_inflight[local_id] then if cb then cb(nil) end return end
   if write_reconciling[local_id] then
@@ -376,7 +381,12 @@ function M.reconcile_write(local_id, cb)
       return
     end
     vim.defer_fn(function()
-      if not MCP.stopped() then M.reconcile_write(local_id, cb) end
+      if MCP.stopped() then
+        if cb then cb(nil, 'stopped') end
+        release_write_waiters(local_id, nil)
+      else
+        M.reconcile_write(local_id, cb)
+      end
     end, 5000)
   end
   scan_write_marker(pending.marker, gen_guard(function(thread_id, err)
