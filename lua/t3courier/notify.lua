@@ -64,6 +64,14 @@ function M.overlap(message) M.notify('overlap', message) end
 function M.review(message) M.notify('review', message) end
 function M.error(message) M.notify('error', message) end
 
+function M.debug()
+  local out = {}
+  for kind, id in pairs(ids) do
+    out[#out + 1] = ('%s=%s'):format(kind, tostring(id))
+  end
+  return { ids = out, pending = vim.deepcopy(pending), timer = timer ~= nil }
+end
+
 function M.clear(kind)
   if not sticky[kind] or not ids[kind] then return end
   local result = vim.notify('', vim.log.levels.INFO,
